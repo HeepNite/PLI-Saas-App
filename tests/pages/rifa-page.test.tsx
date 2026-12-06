@@ -13,7 +13,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: { raffleEvent: { findUnique } } }))
 
 import RifaPage from "@/app/rifa/page"
 
-const slug = "latino-night-2026-09-12"
+const slug = "tapville-raffle-2026-12-05"
 
 describe("GET /rifa", () => {
   beforeEach(() => {
@@ -25,7 +25,7 @@ describe("GET /rifa", () => {
   it("renders the public access page without a redirect or database lookup when unauthorized", async () => {
     const html = renderToStaticMarkup(await RifaPage())
     expect(html).toContain("Raffle tablet access")
-    expect(html).toContain("Latino Night")
+    expect(html).toContain("Rifa Tapville")
     expect(html).toContain('type="password"')
     expect(html).toContain("original private link")
     expect(html).toContain("36 hours")
