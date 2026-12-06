@@ -128,7 +128,9 @@ export default function RaffleScreenView({
       ? "/raffle/tapville-halloween-background.mp4"
       : slug === "october-30-raffle-2026"
         ? "/raffle/inka-halloween-background.mp4"
-        : undefined
+        : slug === "tapville"
+          ? "/raffle/tapville-december-background.mp4"
+          : undefined
     : undefined
 
   const octoberTablet = slug === "october-30-raffle-2026" || slug === "october-31-raffle-2026"
