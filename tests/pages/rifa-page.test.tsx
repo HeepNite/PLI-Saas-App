@@ -13,7 +13,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: { raffleEvent: { findUnique } } }))
 
 import RifaPage from "@/app/rifa/page"
 
-const slug = "tapville-raffle-2026-12-05"
+const slug = "tapville"
 
 describe("GET /rifa", () => {
   beforeEach(() => {

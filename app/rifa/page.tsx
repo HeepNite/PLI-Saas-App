@@ -8,7 +8,7 @@ import RaffleAccessForm from "@/components/front/raffle/RaffleAccessForm"
 export const dynamic = "force-dynamic"
 export const metadata = { title: "Raffle tablet access", robots: { index: false, follow: false } }
 
-const EVENT_SLUG = "tapville-raffle-2026-12-05"
+const EVENT_SLUG = "tapville"
 
 export default async function RifaPage() {
   const rawToken = (await cookies()).get(screenCookieName(EVENT_SLUG))?.value
