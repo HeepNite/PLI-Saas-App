@@ -160,11 +160,11 @@ function buildRaffleQrImageUrl(entryUrl: string, sizePx: number): string {
  * it falls back to a locally generated QR drawn onto a `<canvas>` with the
  * `qrcode` package, imported lazily so that dependency is only loaded once
  * the remote image has actually failed. By default the URL is also shown as
- * text; October tablet surfaces hide only that label, not the encoded URL.
+ * text; October and Tapville tablet surfaces hide only that label, not the encoded URL.
  */
 export function RaffleQrPanel({ entryUrl, sizePx = QR_IMAGE_SIZE_PX, showEntryUrl = true }: {
   entryUrl: string | null
-  sizePx?: 160 | 192
+  sizePx?: 160 | 192 | 208
   showEntryUrl?: boolean
 }) {
   const [remoteFailed, setRemoteFailed] = useState(false)
@@ -192,7 +192,7 @@ export function RaffleQrPanel({ entryUrl, sizePx = QR_IMAGE_SIZE_PX, showEntryUr
       <div
         data-testid="raffle-qr-placeholder"
         aria-hidden="true"
-        className={`flex ${sizePx === 192 ? "h-48 w-48" : "h-40 w-40"} items-center justify-center rounded-lg border border-dashed border-white/20 text-xs text-white/40`}
+        className={`flex ${sizePx === 208 ? "h-52 w-52" : sizePx === 192 ? "h-48 w-48" : "h-40 w-40"} items-center justify-center rounded-lg border border-dashed border-white/20 text-xs text-white/40`}
       >
         QR
       </div>

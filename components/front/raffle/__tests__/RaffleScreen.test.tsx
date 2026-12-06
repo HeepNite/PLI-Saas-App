@@ -103,6 +103,26 @@ describe("RaffleScreen", () => {
     }
   })
 
+  it.each(["waiting", "ready"] as const)("hides the prize and URL label and enlarges the QR on the tapville tablet in %s", async (phase) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true, status: 200, json: async () => screenStateResponse({
+        draws: [{ id: "draw_1", order: 1, prizeLabel: "Grand Prize", status: "open",
+          drawAt: new Date(Date.now() + (phase === "waiting" ? 10_000 : -1_000)).toISOString() }],
+      }),
+    }))
+    const node = await render("tapville")
+    await flushPoll()
+    if (phase === "ready") await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    expect(node.textContent).toContain("3 entered")
+    expect(node.textContent).not.toContain("Grand Prize")
+    const entryUrlLabels = Array.from(node.querySelectorAll("p"))
+      .filter((p) => p.textContent === screenStateResponse().event.entryUrl)
+    expect(entryUrlLabels).toHaveLength(0)
+    const qr = node.querySelector('[data-testid="raffle-qr-image"]') as HTMLImageElement | null
+    expect(qr?.getAttribute("width")).toBe("208")
+    expect(qr?.getAttribute("src")).toContain("size=208x208")
+  })
+
   it.each(["october-30-raffle-2026", "october-31-raffle-2026", "ple-launch"])(
     "renders the persistent prize editor without a background for %s", async (slug) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
