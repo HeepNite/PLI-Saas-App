@@ -8,7 +8,7 @@ import RaffleAccessForm from "@/components/front/raffle/RaffleAccessForm"
 export const dynamic = "force-dynamic"
 export const metadata = { title: "Raffle tablet access", robots: { index: false, follow: false } }
 
-const EVENT_SLUG = "latino-night-2026-09-12"
+const EVENT_SLUG = "tapville"
 
 export default async function RifaPage() {
   const rawToken = (await cookies()).get(screenCookieName(EVENT_SLUG))?.value
@@ -25,7 +25,7 @@ export default async function RifaPage() {
   return (
     <RaffleBackdrop className="min-h-screen flex flex-col items-center justify-center gap-8 p-6 text-white">
       <main className="w-full max-w-md space-y-5 rounded-2xl border border-white/20 bg-black/70 p-6">
-        <p className="text-sm text-white/70">Latino Night</p>
+        <p className="text-sm text-white/70">Rifa Tapville</p>
         <h1 className="text-2xl font-semibold">Raffle tablet access</h1>
         <p>Open the original private link once in this browser, or enter your private access key below.</p>
         <p className="text-sm text-white/70">Then use /rifa to return for up to 36 hours. A different browser, a cleared cookie, or an expired session needs authorization again.</p>
