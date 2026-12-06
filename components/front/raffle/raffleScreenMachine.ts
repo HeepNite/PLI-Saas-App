@@ -62,9 +62,11 @@ export const computeCountdownMs = (drawAt: string | null, nowMs: number, serverO
 
 export const formatCountdownMs = (ms: number): string => {
   const totalSeconds = Math.ceil(Math.max(0, ms) / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}:${String(seconds).padStart(2, "0")}`
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = String(totalSeconds % 60).padStart(2, "0")
+  if (hours === 0) return `${minutes}:${seconds}`
+  return `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
 }
 
 export const selectCurrentDraw = (state: RaffleScreenMachineState) =>
