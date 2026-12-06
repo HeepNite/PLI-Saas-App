@@ -42,6 +42,20 @@ describe("formatCountdownMs", () => {
   it("clamps a negative countdown to 0:00", () => {
     expect(formatCountdownMs(-500)).toBe("0:00")
   })
+
+  it("formats zero as 0:00", () => {
+    expect(formatCountdownMs(0)).toBe("0:00")
+  })
+
+  it("keeps M:SS just under one hour", () => {
+    expect(formatCountdownMs(3_599_000)).toBe("59:59")
+  })
+
+  it("switches to H:MM:SS at one hour or more", () => {
+    expect(formatCountdownMs(3_600_000)).toBe("1:00:00")
+    expect(formatCountdownMs(16_920_000)).toBe("4:42:00")
+    expect(formatCountdownMs(16_950_000)).toBe("4:42:30")
+  })
 })
 
 describe("raffleScreenReducer — poll_success", () => {
