@@ -20,15 +20,11 @@ vi.mock("@clerk/nextjs/server", () => ({
   }),
 }))
 
-vi.mock("@/lib/clerk-user-sync", () => ({
+vi.mock("@/lib/users", () => ({ upsertUserByIdentifiers: vi.fn() }))
+
+vi.mock("@/lib/clerk-user-sync", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/clerk-user-sync")>()),
   syncDbUserFromClerkUser: (...args: unknown[]) => mockSyncDbUserFromClerkUser(...args),
-  extractClerkIdentity: (user: { primaryEmailAddress?: { emailAddress?: string | null } | null; emailAddresses?: Array<{ emailAddress?: string | null }> }) => ({
-    name: null,
-    email:
-      user.primaryEmailAddress?.emailAddress || user.emailAddresses?.find((email) => Boolean(email.emailAddress))?.emailAddress || null,
-    phone: null,
-  }),
-  resolveCanonicalClerkName: () => null,
 }))
 
 vi.mock("@/lib/prisma", () => ({
@@ -65,7 +61,7 @@ describe("staff Clerk user reconciliation", () => {
 
   it("bulk syncs Clerk users and reports skipped, failed, and missing users", async () => {
     const users = [
-      clerkUser("clerk_synced", "synced@example.com"),
+      { ...clerkUser("clerk_synced", "synced@example.com"), fullName: "Example  Person" },
       clerkUser("clerk_skipped", "skipped@example.com"),
       clerkUser("clerk_failed", "failed@example.com"),
     ]
@@ -74,7 +70,7 @@ describe("staff Clerk user reconciliation", () => {
       .mockResolvedValueOnce({ id: "db_synced" })
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error("db down"))
-    mockPrismaUserFindMany.mockResolvedValue([{ clerkId: "clerk_synced" }])
+    mockPrismaUserFindMany.mockResolvedValue([{ clerkId: "clerk_synced", name: "Example Person" }])
 
     const { POST } = await import("@/app/api/staff/users/sync-clerk/route")
     const res = await POST()
@@ -98,13 +94,16 @@ describe("staff Clerk user reconciliation", () => {
       { clerkId: "clerk_skipped", email: "skipped@example.com", reason: "missing after sync" },
       { clerkId: "clerk_failed", email: "failed@example.com", reason: "missing after sync" },
     ])
+    expect(mockSyncDbUserFromClerkUser).toHaveBeenNthCalledWith(1, users[0])
   })
 
   it("returns read-only Clerk vs DB health", async () => {
     mockGetUserList.mockResolvedValueOnce({
       data: [clerkUser("clerk_present", "present@example.com"), clerkUser("clerk_missing", "missing@example.com")],
     })
-    mockPrismaUserFindMany.mockResolvedValue([{ id: "db_present", clerkId: "clerk_present", email: "present@example.com", name: null, phone: null }])
+    mockPrismaUserFindMany.mockResolvedValue([
+      { id: "db_present", clerkId: "clerk_present", email: "present@example.com", name: "Local Only", phone: "+12025550100" },
+    ])
 
     const { GET } = await import("@/app/api/staff/users/sync-clerk/health/route")
     const res = await GET()
@@ -118,6 +117,66 @@ describe("staff Clerk user reconciliation", () => {
       missingUsers: [{ clerkId: "clerk_missing", email: "missing@example.com" }],
       mismatchedCount: 0,
       mismatchedUsers: [],
+    })
+    expect(mockSyncDbUserFromClerkUser).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { side: "local", dbName: "  EXAMPLE  PERSON  ", clerkName: "Example Person" },
+    { side: "Clerk", dbName: "Example Person", clerkName: "Example \t Person" },
+  ])("ignores extra internal name whitespace on the $side side", async ({ dbName, clerkName }) => {
+    const email = "person@example.com"
+    mockGetUserList.mockResolvedValueOnce({ data: [{ ...clerkUser("clerk_present", email), fullName: clerkName }] })
+    mockPrismaUserFindMany.mockResolvedValue([
+      { id: "db_present", clerkId: "clerk_present", name: dbName, email, phone: null },
+    ])
+
+    const { GET } = await import("@/app/api/staff/users/sync-clerk/health/route")
+    const res = await GET()
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      clerkUsers: 1,
+      dbUsersWithClerkId: 1,
+      missingCount: 0,
+      missingUsers: [],
+      mismatchedCount: 0,
+      mismatchedUsers: [],
+    })
+    expect(mockSyncDbUserFromClerkUser).not.toHaveBeenCalled()
+  })
+
+  it("still reports an extra name word and email or phone differences with raw values", async () => {
+    const clerkName = { name: "Example  Middle Person", email: "name@example.com", phone: "+1 (202) 555-0100" }
+    const dbName = { name: "  Example  Person  ", email: " NAME@EXAMPLE.COM ", phone: "+12025550100" }
+    const clerkContact = { name: "Example Contact", email: '"extra  space"@example.com', phone: "+12025550101" }
+    const dbContact = { name: "Example Contact", email: '"extra space"@example.com', phone: "+12025550102" }
+
+    mockGetUserList.mockResolvedValueOnce({
+      data: [
+        { ...clerkUser("clerk_name", clerkName.email), fullName: clerkName.name, primaryPhoneNumber: { phoneNumber: clerkName.phone } },
+        { ...clerkUser("clerk_contact", clerkContact.email), fullName: clerkContact.name, primaryPhoneNumber: { phoneNumber: clerkContact.phone } },
+      ],
+    })
+    mockPrismaUserFindMany.mockResolvedValue([
+      { id: "db_name", clerkId: "clerk_name", ...dbName },
+      { id: "db_contact", clerkId: "clerk_contact", ...dbContact },
+    ])
+
+    const { GET } = await import("@/app/api/staff/users/sync-clerk/health/route")
+    const res = await GET()
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      clerkUsers: 2,
+      dbUsersWithClerkId: 2,
+      missingCount: 0,
+      missingUsers: [],
+      mismatchedCount: 2,
+      mismatchedUsers: [
+        { userId: "db_name", clerkId: "clerk_name", email: clerkName.email, fields: ["name"], clerk: clerkName, db: dbName },
+        { userId: "db_contact", clerkId: "clerk_contact", email: clerkContact.email, fields: ["email", "phone"], clerk: clerkContact, db: dbContact },
+      ],
     })
     expect(mockSyncDbUserFromClerkUser).not.toHaveBeenCalled()
   })

@@ -39,6 +39,10 @@ const normalizeText = (value: string | null | undefined): string => {
   return (value || "").trim().toLowerCase()
 }
 
+const normalizeNameForComparison = (value: string | null | undefined): string => {
+  return normalizeText(value).replace(/\s+/g, " ")
+}
+
 export const listAllClerkUsers = async () => {
   const client = await clerkClient()
   const users: ClerkListUser[] = []
@@ -80,7 +84,7 @@ export const getClerkCoverage = async (clerkUsers: ClerkListUser[]): Promise<Cle
     const clerkPhone = clerkIdentity.phone || null
 
     const fields: Array<"name" | "email" | "phone"> = []
-    if (clerkName && normalizeText(clerkName) !== normalizeText(dbUser.name)) fields.push("name")
+    if (clerkName && normalizeNameForComparison(clerkName) !== normalizeNameForComparison(dbUser.name)) fields.push("name")
     if (clerkEmail && normalizeText(clerkEmail) !== normalizeText(dbUser.email)) fields.push("email")
     if (clerkPhone && normalizePhoneDigits(clerkPhone) !== normalizePhoneDigits(dbUser.phone)) fields.push("phone")
 
