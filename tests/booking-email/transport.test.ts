@@ -110,6 +110,26 @@ describe("booking confirmation transport", () => {
     },
   )
 
+  it.each([
+    ["65-character local part", `${"a".repeat(65)}@example.org`],
+    ["64-character first DNS label", `a@${"b".repeat(64)}.org`],
+    ["64-character interior DNS label", `a@example.${"b".repeat(64)}.org`],
+  ])("rejects a %s before SMTP", async (_description, recipient) => {
+    enable()
+    sendMail.mockResolvedValue({ accepted: [recipient], rejected: [] })
+    await rejectsWithoutSMTP({ ...message, recipient })
+  })
+
+  it("accepts a 64-character local part and 63-character DNS labels", async () => {
+    enable()
+    const label = "b".repeat(63)
+    const recipient = `${"a".repeat(64)}@${label}.${label}.org`
+    sendMail.mockResolvedValue({ accepted: [recipient], rejected: [] })
+    await expect(sendBookingConfirmation({ ...message, recipient })).resolves.toBeUndefined()
+    expect(sendMail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: recipient }))
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it("preserves valid plus and dot atoms in a single recipient", async () => {
     enable()
     const recipient = "student.name+classes@example.com"

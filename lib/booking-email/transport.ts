@@ -19,10 +19,16 @@ const CONTROL = /[\x00-\x1f\x7f]/
 // address-list/display-name syntax from changing the intended SMTP recipient.
 const SINGLE_ADDRESS = /^[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*@[a-z\d]+(?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d]+(?:[a-z\d-]*[a-z\d])?)+$/i
 
+function isSingleAddress(recipient: string): boolean {
+  if (!SINGLE_ADDRESS.test(recipient)) return false
+  const [localPart, domain] = recipient.split("@")
+  return localPart.length <= 64 && domain.split(".").every((label) => label.length <= 63)
+}
+
 export function validateBookingEmailMessage(message: BookingEmailMessage): void {
   const { id, recipient, courseTitle, startsAt, durationMinutes } = message
   if (typeof id !== "string" || !id.trim() || id.length > 512 || CONTROL.test(id) ||
-      typeof recipient !== "string" || recipient.length > 254 || !isEmail(recipient) || !SINGLE_ADDRESS.test(recipient) || CONTROL.test(recipient) ||
+      typeof recipient !== "string" || recipient.length > 254 || !isEmail(recipient) || CONTROL.test(recipient) || !isSingleAddress(recipient) ||
       recipient.toLowerCase().endsWith("@placeholder.pli.local") ||
       typeof courseTitle !== "string" || !courseTitle.trim() || courseTitle.length > 200 || CONTROL.test(courseTitle) ||
       !(startsAt instanceof Date) || !Number.isFinite(startsAt.getTime()) ||
