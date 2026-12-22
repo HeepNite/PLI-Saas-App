@@ -48,22 +48,25 @@ afterEach(() => {
 
 describe("durable booking email intents", () => {
   it("retries a failed package enqueue using the stored snapshot and only clears matching metadata", async () => {
-    const state = fakeAttendance()
+    const initial = { ...metadata, bookingEmailLastAttemptAt: 123 }
+    const state = fakeAttendance(initial)
     const { db } = state
-    db.bookingEmailNotification.upsert.mockRejectedValueOnce(new Error("notification table"))
-    await expect(recoverPendingPackageBookingEmails(db as never, "a1")).rejects.toThrow("notification table")
-    expect(state.stored).toEqual(metadata)
+    const error = new Error("notification table")
+    db.bookingEmailNotification.upsert.mockRejectedValueOnce(error)
+    await expect(recoverPendingPackageBookingEmails(db as never, "a1")).rejects.toBe(error)
+    expect(state.stored).toEqual(initial)
     expect(db.attendance.updateMany).not.toHaveBeenCalled()
     expect(db.attendance.findMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       where: expect.objectContaining({ id: "a1", status: "scheduled", metadata: { path: ["source"], equals: "public_booking_package" } }),
     }))
 
+    const edited = { ...initial, other: "concurrent" }
     db.attendance.updateMany.mockImplementationOnce(async () => {
-      state.changeMetadata({ ...metadata, other: "concurrent" })
+      state.changeMetadata(edited)
       return { count: 0 }
     })
     await recoverPendingPackageBookingEmails(db as never, "a1")
-    expect(state.stored).toEqual({ ...metadata, other: "concurrent" })
+    expect(state.stored).toEqual(edited)
     await recoverPendingPackageBookingEmails(db as never, "a1")
     expect(db.bookingEmailNotification.upsert).toHaveBeenCalledTimes(3)
     expect(db.bookingEmailNotification.upsert).toHaveBeenLastCalledWith({
@@ -72,14 +75,48 @@ describe("durable booking email intents", () => {
       update: {},
     })
     expect(db.attendance.updateMany).toHaveBeenLastCalledWith({
-      where: { id: "a1", metadata: { equals: { ...metadata, other: "concurrent" } } },
+      where: { id: "a1", metadata: { equals: edited } },
       data: { metadata: { source: "public_booking_package", other: "concurrent" } },
     })
     expect(state.stored).toEqual({ source: "public_booking_package", other: "concurrent" })
+    expect(db.$queryRaw).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it("fails fast on direct paid repair, then enqueues the persisted snapshot and clears only recovery metadata", async () => {
+    const remaining = { purchaseId: "purchase_1", other: "preserve" }
+    const initial = { ...remaining, bookingEmailLastAttemptAt: 123, bookingEmailIntent: { ...snapshot, kind: "public_paid_booking" } }
+    const state = fakeAttendance(initial)
+    const { db } = state
+    const repair = () => recoverPaidBookingEmail(db as never, { id: "a1", metadata: state.stored as typeof initial })
+    const failure = new Error("outbox unavailable")
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {})
+    db.bookingEmailNotification.upsert.mockRejectedValueOnce(failure)
+    await expect(repair()).rejects.toBe(failure)
+    expect(state.stored).toEqual(initial)
+    expect(db.attendance.updateMany).not.toHaveBeenCalled()
+
+    await expect(repair()).resolves.toBe(true)
+    await expect(repair()).resolves.toBe(false)
+    expect(state.stored).toEqual(remaining)
+    expect(db.bookingEmailNotification.upsert).toHaveBeenCalledTimes(2)
+    expect(db.bookingEmailNotification.upsert).toHaveBeenLastCalledWith({
+      where: { dedupeKey: "attendance:a1" },
+      create: { ...snapshot, dedupeKey: "attendance:a1", startsAt: new Date(snapshot.startsAt) },
+      update: {},
+    })
+    expect(db.attendance.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "a1", metadata: { equals: initial } }, data: { metadata: remaining },
+    })
+    expect(db.attendance.findMany).not.toHaveBeenCalled()
+    expect(db.$queryRaw).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
   })
 
   it("clears an invalid package snapshot without queuing mail, and direct paid repair ignores a package row", async () => {
-    const initial = { ...metadata, bookingEmailIntent: { ...snapshot, recipient: "placeholder@placeholder.pli.local" } }
+    const initial = { ...metadata, bookingEmailLastAttemptAt: 123,
+      bookingEmailIntent: { ...snapshot, recipient: "placeholder@placeholder.pli.local" } }
     const state = fakeAttendance(initial)
     const { db } = state
     expect(await recoverPaidBookingEmail(db as never, { id: "a1", metadata: initial })).toBe(false)
@@ -112,6 +149,7 @@ describe("post-response booking mail", () => {
     await recoverPendingPackageBookingEmails(db as never)
     scheduleBookingEmailDispatch(db as never)
     expect(after).not.toHaveBeenCalled()
+    expect(db.$queryRaw).not.toHaveBeenCalled()
     expect(db.attendance.findMany).not.toHaveBeenCalled()
     expect(db.attendance.updateMany).not.toHaveBeenCalled()
     expect(db.bookingEmailNotification.upsert).not.toHaveBeenCalled()
@@ -136,6 +174,11 @@ describe("post-response booking mail", () => {
     expect(dispatch).not.toHaveBeenCalled()
 
     await expect(after.mock.calls[1][0]()).resolves.toBeUndefined()
+    expect(db.$queryRaw).toHaveBeenCalledOnce()
+    if (failure === "recovery") {
+      expect(db.attendance.updateMany).not.toHaveBeenCalled()
+      expect(db.bookingEmailNotification.upsert).not.toHaveBeenCalled()
+    }
     expect(failure === "recovery" ? db.$queryRaw : db.attendance.updateMany).toHaveBeenCalledBefore(dispatch)
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(db)
     expect(log.mock.calls).toEqual([

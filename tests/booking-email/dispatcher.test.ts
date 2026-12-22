@@ -62,6 +62,27 @@ const job = (id = "outbox-1"): Job => ({
   durationMinutes: 60, status: "PENDING", attempts: 0, nextAttemptAt: now,
   leaseUntil: null, leaseToken: null, sentAt: null, lastErrorCode: null,
 })
+const paidSnapshot = (recipient: string) => ({ purchaseId: `purchase:${recipient}`, bookingEmailIntent: {
+  kind: "public_paid_booking", recipient, courseTitle: "Bachata", startsAt: now.toISOString(), durationMinutes: 60,
+} })
+
+function mockOutbox(initial: Job[] = []) {
+  const state = fakeDB(initial)
+  prisma.bookingEmailNotification.findMany.mockImplementation(state.db.bookingEmailNotification.findMany)
+  prisma.bookingEmailNotification.updateMany.mockImplementation(state.db.bookingEmailNotification.updateMany)
+  return { state, save(create: Pick<Job, "recipient" | "courseTitle" | "startsAt" | "durationMinutes"> & { dedupeKey: string }) {
+    if (!state.jobs.some(({ id }) => id === create.dedupeKey)) {
+      state.jobs.push({ ...job(create.dedupeKey), ...create, nextAttemptAt: new Date(0) })
+    }
+  } }
+}
+
+function gate() {
+  let open!: () => void
+  const waiting = new Promise<void>((resolve) => { open = resolve })
+  return { waiting, open }
+}
+
 beforeEach(() => {
   process.env.BOOKING_EMAIL_ENABLED = "true"
   process.env.BOOKING_EMAIL_SMTP_PASSWORD = "test-secret"
@@ -154,16 +175,24 @@ describe("internal recovery route", () => {
 
   function mockIntents(rows: [string, Record<string, unknown>][]) {
     const pending = new Map(rows)
-    prisma.$queryRaw.mockImplementation(async () => [...pending]
-      .sort(([, a], [, b]) => Number("bookingEmailLastAttemptAt" in a) - Number("bookingEmailLastAttemptAt" in b))
-      .slice(0, 20).map(([id, metadata]) => ({ id, metadata })))
+    // Model the two ranked lanes in memory; recovery-order.test.ts checks the SQL sent to Prisma.
+    prisma.$queryRaw.mockImplementation(async () => {
+      const eligible = [...pending].filter(([, metadata]) => metadata.bookingEmailIntent != null)
+        .map(([id, metadata]) => ({ id, metadata })).sort((a, b) => a.id.localeCompare(b.id))
+      const fresh = eligible.filter(({ metadata }) => typeof metadata.bookingEmailLastAttemptAt !== "number")
+      const retries = eligible.flatMap((row) => typeof row.metadata.bookingEmailLastAttemptAt === "number"
+        ? [{ ...row, attemptedAt: row.metadata.bookingEmailLastAttemptAt }] : [])
+        .sort((a, b) => a.attemptedAt - b.attemptedAt || a.id.localeCompare(b.id))
+      const selected: typeof eligible = []
+      for (let rank = 0; selected.length < 20 && (rank < fresh.length || rank < retries.length); rank++) {
+        if (fresh[rank]) selected.push(fresh[rank])
+        if (retries[rank] && selected.length < 20) selected.push(retries[rank])
+      }
+      return selected.map(({ id, metadata }) => ({ id, metadata }))
+    })
     prisma.attendance.updateMany.mockImplementation(async ({ where, data }) => {
       if (JSON.stringify(pending.get(where.id)) !== JSON.stringify(where.metadata.equals)) return { count: 0 }
-      if (data.metadata.bookingEmailIntent) pending.set(where.id, data.metadata)
-      else {
-        expect(data.metadata).not.toHaveProperty("bookingEmailLastAttemptAt")
-        pending.delete(where.id)
-      }
+      pending.set(where.id, data.metadata)
       return { count: 1 }
     })
     return pending
@@ -200,18 +229,29 @@ describe("internal recovery route", () => {
     const metadata = { source: "public_booking_package", bookingEmailIntent: {
       recipient: "owner@example.com", courseTitle: "Bachata", startsAt: "2026-10-06T01:10:00.000Z", durationMinutes: 60,
     } }
-    const blockers = Array.from({ length: 20 }, (_, i): [string, typeof metadata] => [`failure-${i}`, metadata])
+    const blockers = Array.from({ length: 20 }, (_, i): [string, typeof metadata] => [`failure-${String(i).padStart(2, "0")}`, metadata])
     const pending = mockIntents([...blockers, ["healthy", metadata]])
     const upsert = prisma.bookingEmailNotification.upsert
     upsert.mockImplementation(async ({ where }) => {
       if (where.dedupeKey !== "attendance:healthy") throw new Error("private enqueue failure")
     })
     prisma.bookingEmailNotification.findMany.mockResolvedValue([])
-    for (const attempts of [20, 40, 60]) {
-      await invoke({ claimed: 0 })
-      expect(upsert).toHaveBeenCalledTimes(attempts)
-      expect(pending.get("healthy")).toEqual(attempts === 20 ? metadata : undefined)
-    }
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now.getTime())
+    const attemptedKeys = () => upsert.mock.calls.map(([{ where }]) => where.dedupeKey)
+    const failedKeys = blockers.map(([id]) => `attendance:${id}`)
+    await invoke({ claimed: 0 })
+    expect(attemptedKeys()).toEqual(failedKeys)
+    expect(pending.get("healthy")).toEqual(metadata)
+    clock.mockReturnValue(now.getTime() + 1_000)
+    await invoke({ claimed: 0 })
+    expect(attemptedKeys().slice(20)).toEqual(["attendance:healthy", ...failedKeys.slice(0, 19)])
+    expect(pending.get("healthy")).toEqual({ source: metadata.source })
+    for (const [index, [id]] of blockers.entries()) expect(pending.get(id)).toEqual({
+      ...metadata, bookingEmailLastAttemptAt: now.getTime() + (index === 19 ? 0 : 1_000),
+    })
+    clock.mockReturnValue(now.getTime() + 2_000)
+    await invoke({ claimed: 0 })
+    expect(attemptedKeys().slice(40)).toEqual([failedKeys[19], ...failedKeys.slice(0, 19)])
     expect(upsert.mock.calls.filter(([{ where }]) => where.dedupeKey === "attendance:healthy")).toEqual([
       [expect.objectContaining({ create: expect.objectContaining({ recipient: "owner@example.com" }) })],
     ])
@@ -224,22 +264,20 @@ describe("internal recovery route", () => {
     const pending = mockIntents([["attendance_1", metadata], ["attendance_2", { ...metadata, purchaseId: "purchase_2",
       bookingEmailIntent: { ...metadata.bookingEmailIntent, recipient: "next@example.com" } }]])
     const alreadyQueued = { ...job("previous-job"), nextAttemptAt: new Date(0) }
-    const state = fakeDB([alreadyQueued])
-    prisma.bookingEmailNotification.findMany.mockImplementation(state.db.bookingEmailNotification.findMany)
-    prisma.bookingEmailNotification.updateMany.mockImplementation(state.db.bookingEmailNotification.updateMany)
-    prisma.bookingEmailNotification.upsert.mockRejectedValueOnce(new Error("private outbox error")).mockImplementation(async ({ create }) => {
-      state.jobs.push({ ...job(create.dedupeKey), ...create, nextAttemptAt: new Date(0) })
-    })
+    const { state, save } = mockOutbox([alreadyQueued])
+    prisma.bookingEmailNotification.upsert.mockRejectedValueOnce(new Error("private outbox error"))
+      .mockImplementation(async ({ create }) => save(create))
     await invoke({ claimed: 2 })
     expect(log).toHaveBeenCalledExactlyOnceWith("booking_email_intent_recovery_failed")
     const marked = { ...metadata, bookingEmailLastAttemptAt: expect.any(Number) }
-    expect([...pending]).toEqual([["attendance_1", marked]])
+    const remaining = { purchaseId: "purchase_2" }
+    expect([...pending]).toEqual([["attendance_1", marked], ["attendance_2", remaining]])
     expect(alreadyQueued).toMatchObject({ status: "SENT", attempts: 1 })
     expect(send.mock.calls.map(([message]) => message.recipient)).toEqual(["student@example.com", "next@example.com"])
     const counts = [state.reads, state.writes]
     process.env.BOOKING_EMAIL_ENABLED = "false"
     await invoke({ status: "disabled" })
-    expect([...pending]).toEqual([["attendance_1", marked]])
+    expect([...pending]).toEqual([["attendance_1", marked], ["attendance_2", remaining]])
     expect([state.reads, state.writes]).toEqual(counts)
     expect(prisma.$queryRaw).toHaveBeenCalledOnce()
     expect(prisma.attendance.updateMany).toHaveBeenCalledTimes(2)
@@ -248,7 +286,7 @@ describe("internal recovery route", () => {
     process.env.BOOKING_EMAIL_ENABLED = "true"
     await invoke({ claimed: 1 })
     await invoke({ claimed: 0 })
-    expect(pending.size).toBe(0)
+    expect([...pending]).toEqual([["attendance_1", { purchaseId: "purchase_1" }], ["attendance_2", remaining]])
     expect(state.jobs).toMatchObject([
       { status: "SENT", attempts: 1, recipient: "student@example.com" },
       { status: "SENT", attempts: 1, recipient: "next@example.com" },
@@ -257,6 +295,108 @@ describe("internal recovery route", () => {
     expect(prisma.bookingEmailNotification.upsert).toHaveBeenCalledTimes(3)
     expect(send).toHaveBeenCalledTimes(3)
     expect(send).toHaveBeenNthCalledWith(3, { id: "attendance:attendance_1", recipient: "original@example.com", courseTitle: "Bachata", startsAt: now, durationMinutes: 60 })
+  })
+
+  it("alternates fresh work and the oldest retries across three sweeps with 25 initial retries", async () => {
+    const original = paidSnapshot("retry-original@example.com")
+    const retryIds = Array.from({ length: 25 }, (_, i) => `retry-${String(i).padStart(2, "0")}`)
+    const pending = mockIntents(retryIds.map((id, i): [string, Record<string, unknown>] => [id, {
+      ...original, bookingEmailLastAttemptAt: now.getTime() - (i < 5 ? 1 : i < 15 ? 2 : 3),
+    }]).reverse())
+    const { state, save } = mockOutbox()
+    const clock = vi.spyOn(Date, "now")
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const healthy = retryIds[4]
+    const upsert = prisma.bookingEmailNotification.upsert.mockImplementation(async ({ where, create }) => {
+      if (where.dedupeKey.startsWith("attendance:retry-") && where.dedupeKey !== `attendance:${healthy}`) {
+        throw new Error("private permanent failure")
+      }
+      save(create)
+    })
+    const retryOrder = [retryIds.slice(15), retryIds.slice(5, 15), [...retryIds.slice(0, 5), ...retryIds.slice(15, 20)]]
+    const freshBacklog: string[] = []
+    for (const [pass, retries] of retryOrder.entries()) {
+      const attemptedAt = now.getTime() + pass * 1_000
+      clock.mockReturnValue(attemptedAt)
+      const newIds = Array.from({ length: 20 }, (_, i) => `fresh-${pass}-${String(i).padStart(2, "0")}`)
+      freshBacklog.push(...newIds)
+      for (const id of [...newIds].reverse()) pending.set(id, paidSnapshot(`${id}@example.com`))
+      upsert.mockClear()
+      await invoke({ claimed: 2 })
+      const fresh = freshBacklog.splice(0, 10)
+      expect(upsert.mock.calls.map(([{ where }]) => where.dedupeKey)).toEqual(
+        retries.flatMap((id, i) => [`attendance:${fresh[i]}`, `attendance:${id}`]),
+      )
+      for (const id of fresh) expect(pending.get(id)).toEqual({ purchaseId: `purchase:${id}@example.com` })
+      for (const id of retries) expect(pending.get(id)).toEqual(id === healthy ? { purchaseId: original.purchaseId }
+        : { ...original, bookingEmailLastAttemptAt: attemptedAt })
+    }
+    expect(state.jobs).toHaveLength(31)
+    expect(state.jobs.filter(({ id }) => id === `attendance:${healthy}`)).toEqual([
+      expect.objectContaining({ recipient: "retry-original@example.com", courseTitle: "Bachata", startsAt: now, durationMinutes: 60 }),
+    ])
+    expect(log.mock.calls).toEqual(Array.from({ length: 29 }, () => ["booking_email_intent_recovery_failed"]))
+  })
+
+  it("preserves concurrent metadata on a lost cleanup CAS, then clears only the snapshot and retry marker", async () => {
+    const original = { ...paidSnapshot("original@example.com"), bookingEmailLastAttemptAt: now.getTime(), note: "before" }
+    const edited = { ...original, note: "concurrent" }
+    const pending = mockIntents([["edit", original]])
+    const { state, save } = mockOutbox()
+    const upsert = prisma.bookingEmailNotification.upsert.mockImplementationOnce(async ({ create }) => {
+      save(create)
+      pending.set("edit", edited)
+    }).mockImplementation(async ({ create }) => save(create))
+
+    await invoke({ claimed: 1 })
+    expect(pending.get("edit")).toEqual(edited)
+    await invoke({ claimed: 0 })
+    expect(pending.get("edit")).toEqual({ purchaseId: original.purchaseId, note: "concurrent" })
+    expect(prisma.attendance.updateMany.mock.calls.map(([{ where }]) => where)).toEqual([
+      { id: "edit", metadata: { equals: original } },
+      { id: "edit", metadata: { equals: edited } },
+    ])
+    expect(upsert.mock.calls[0]).toEqual(upsert.mock.calls[1])
+    expect(upsert).toHaveBeenCalledTimes(2)
+    expect(state.jobs).toMatchObject([{ id: "attendance:edit", status: "SENT", attempts: 1 }])
+    expect(send).toHaveBeenCalledExactlyOnceWith({ id: "attendance:edit", recipient: "original@example.com",
+      courseTitle: "Bachata", startsAt: now, durationMinutes: 60 })
+  })
+
+  it.each(["succeeds", "fails"])("does not recreate an intent or duplicate a job when a stale sweep %s", async (outcome) => {
+    const original = { ...paidSnapshot("original@example.com"), note: "preserve" }
+    const pending = mockIntents([["overlap", original]])
+    const { state, save } = mockOutbox()
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const reachedUpsert = gate()
+    const release = gate()
+    const upsert = prisma.bookingEmailNotification.upsert.mockImplementationOnce(async ({ create }) => {
+      reachedUpsert.open()
+      await release.waiting
+      if (outcome === "fails") throw new Error("private outbox failure")
+      save(create)
+    }).mockImplementation(async ({ create }) => save(create))
+
+    const stale = invoke({ claimed: 0 })
+    try {
+      await Promise.race([reachedUpsert.waiting, stale.then(() => { throw new Error("sweep did not reach the blocked upsert") })])
+      await invoke({ claimed: 1 })
+    } finally {
+      release.open()
+      await stale
+    }
+    const remaining = { purchaseId: original.purchaseId, note: "preserve" }
+    const where = { id: "overlap", metadata: { equals: original } }
+    expect(prisma.attendance.updateMany.mock.calls).toEqual([
+      [{ where, data: { metadata: remaining } }],
+      [{ where, data: { metadata: outcome === "fails" ? { ...original, bookingEmailLastAttemptAt: expect.any(Number) } : remaining } }],
+    ])
+    expect(upsert.mock.calls.map(([args]) => args.where.dedupeKey)).toEqual(["attendance:overlap", "attendance:overlap"])
+    expect(pending.get("overlap")).toEqual(remaining)
+    expect(state.jobs).toMatchObject([{ id: "attendance:overlap", status: "SENT", attempts: 1 }])
+    expect(send).toHaveBeenCalledExactlyOnceWith({ id: "attendance:overlap", recipient: "original@example.com",
+      courseTitle: "Bachata", startsAt: now, durationMinutes: 60 })
+    expect(log.mock.calls).toEqual(outcome === "fails" ? [["booking_email_intent_recovery_failed"]] : [])
   })
 
   it("sends a queued job but returns sanitized 503 when the recovery read fails", async () => {
