@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const { send, prisma } = vi.hoisted(() => ({ send: vi.fn(), prisma: { bookingEmailNotification: { findMany: vi.fn() } } }))
-vi.mock("@/lib/booking-email/transport", () => ({ sendBookingConfirmation: send }))
+const { send, prisma } = vi.hoisted(() => ({
+  send: vi.fn(),
+  prisma: {
+    bookingEmailNotification: { findMany: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
+    attendance: { findMany: vi.fn(), updateMany: vi.fn() },
+  },
+}))
+vi.mock("@/lib/booking-email/transport", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/booking-email/transport")>(), sendBookingConfirmation: send,
+}))
 vi.mock("@/lib/prisma", () => ({ prisma }))
 import { dispatchBookingEmails, type DispatchDB } from "@/lib/booking-email/dispatcher"
 import { GET } from "@/app/api/internal/booking-email/dispatch/route"
@@ -59,8 +67,13 @@ beforeEach(() => {
   process.env.CRON_SECRET = "test-cron-secret"
   send.mockReset().mockResolvedValue(undefined)
   prisma.bookingEmailNotification.findMany.mockReset()
+  prisma.attendance.findMany.mockReset().mockResolvedValue([])
+  prisma.attendance.updateMany.mockReset()
+  prisma.bookingEmailNotification.upsert.mockReset()
+  prisma.bookingEmailNotification.updateMany.mockReset()
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const key of keys) {
     if (original[key] === undefined) delete process.env[key]
     else process.env[key] = original[key]
@@ -145,6 +158,7 @@ describe("internal recovery route", () => {
       expect(await rejected.json()).toEqual({ error: "unauthorized" })
     }
     expect(prisma.bookingEmailNotification.findMany).not.toHaveBeenCalled()
+    expect(prisma.attendance.findMany).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
   })
   it("allows an authenticated recovery invocation with an empty queue", async () => {
@@ -153,8 +167,93 @@ describe("internal recovery route", () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ claimed: 0 })
     expect(prisma.bookingEmailNotification.findMany).toHaveBeenCalledOnce()
+    expect(prisma.attendance.findMany).toHaveBeenCalledOnce()
     expect(send).not.toHaveBeenCalled()
   })
+
+  it("recovers a missing package job through authenticated daily GET only once", async () => {
+    const metadata = { source: "public_booking_package", bookingEmailIntent: {
+      recipient: "owner@example.com", courseTitle: "Bachata", startsAt: "2026-10-06T01:10:00.000Z", durationMinutes: 60,
+    } }
+    let pending = true
+    prisma.attendance.findMany.mockImplementation(async () => pending ? [{ id: "attendance_1", metadata }] : [])
+    prisma.attendance.updateMany.mockImplementation(async () => { pending = false; return { count: 1 } })
+    prisma.bookingEmailNotification.findMany.mockResolvedValue([])
+    const first = await GET(request("Bearer test-cron-secret"))
+    expect(first.status).toBe(200)
+    expect(await first.json()).toEqual({ claimed: 0 })
+    expect(prisma.bookingEmailNotification.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { dedupeKey: "attendance:attendance_1" }, create: expect.objectContaining({ recipient: "owner@example.com" }),
+    }))
+    const second = await GET(request("Bearer test-cron-secret"))
+    expect(second.status).toBe(200)
+    expect(await second.json()).toEqual({ claimed: 0 })
+    expect(prisma.bookingEmailNotification.upsert).toHaveBeenCalledOnce()
+  })
+
+  it("sends healthy jobs despite one paid enqueue failure and recovers that intent once on resume", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const metadata = { purchaseId: "purchase_1", bookingEmailIntent: { kind: "public_paid_booking",
+      recipient: "original@example.com", courseTitle: "Bachata", startsAt: now.toISOString(), durationMinutes: 60 } }
+    const pending = new Map([["attendance_1", metadata], ["attendance_2", { ...metadata, purchaseId: "purchase_2",
+      bookingEmailIntent: { ...metadata.bookingEmailIntent, recipient: "next@example.com" } }]])
+    prisma.attendance.findMany.mockImplementation(async ({ where }) => JSON.stringify(where).includes("public_paid_booking")
+      ? [...pending].map(([id, metadata]) => ({ id, metadata })) : [])
+    prisma.attendance.updateMany.mockImplementation(async ({ where }) => ({ count: Number(pending.delete(where.id)) }))
+    const alreadyQueued = { ...job("previous-job"), nextAttemptAt: new Date(0) }
+    const state = fakeDB([alreadyQueued])
+    prisma.bookingEmailNotification.findMany.mockImplementation(state.db.bookingEmailNotification.findMany)
+    prisma.bookingEmailNotification.updateMany.mockImplementation(state.db.bookingEmailNotification.updateMany)
+    prisma.bookingEmailNotification.upsert.mockRejectedValueOnce(new Error("private outbox error")).mockImplementation(async ({ create }) => {
+      state.jobs.push({ ...job(create.dedupeKey), ...create, nextAttemptAt: new Date(0) })
+    })
+    const first = await GET(request("Bearer test-cron-secret"))
+    expect(first.status).toBe(200)
+    expect(await first.json()).toEqual({ claimed: 2 })
+    expect(log).toHaveBeenCalledExactlyOnceWith("booking_email_intent_recovery_failed")
+    expect([...pending]).toEqual([["attendance_1", metadata]])
+    expect(alreadyQueued).toMatchObject({ status: "SENT", attempts: 1 })
+    expect(send.mock.calls.map(([message]) => message.recipient)).toEqual(["student@example.com", "next@example.com"])
+    const counts = [state.reads, state.writes]
+    process.env.BOOKING_EMAIL_ENABLED = "false"
+    const paused = await GET(request("Bearer test-cron-secret"))
+    expect(paused.status).toBe(200)
+    expect(await paused.json()).toEqual({ status: "disabled" })
+    expect([...pending]).toEqual([["attendance_1", metadata]])
+    expect([state.reads, state.writes]).toEqual(counts)
+    expect(prisma.attendance.findMany).toHaveBeenCalledOnce()
+    expect(prisma.attendance.updateMany).toHaveBeenCalledOnce()
+    expect(prisma.bookingEmailNotification.upsert).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledTimes(2)
+    process.env.BOOKING_EMAIL_ENABLED = "true"
+    const resumed = await GET(request("Bearer test-cron-secret"))
+    expect(resumed.status).toBe(200)
+    expect(await resumed.json()).toEqual({ claimed: 1 })
+    const repeated = await GET(request("Bearer test-cron-secret"))
+    expect(repeated.status).toBe(200)
+    expect(await repeated.json()).toEqual({ claimed: 0 })
+    expect(pending.size).toBe(0)
+    expect(state.jobs).toMatchObject([
+      { status: "SENT", attempts: 1, recipient: "student@example.com" },
+      { status: "SENT", attempts: 1, recipient: "next@example.com" },
+      { status: "SENT", attempts: 1, recipient: "original@example.com" },
+    ])
+    expect(prisma.bookingEmailNotification.upsert).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenNthCalledWith(3, { id: "attendance:attendance_1", recipient: "original@example.com", courseTitle: "Bachata", startsAt: now, durationMinutes: 60 })
+  })
+
+  it("returns sanitized 503 when the recovery batch cannot be read", async () => {
+    prisma.attendance.findMany.mockRejectedValueOnce(new Error("private storage error"))
+    const response = await GET(request("Bearer test-cron-secret"))
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: "unavailable" })
+    expect(prisma.bookingEmailNotification.findMany).not.toHaveBeenCalled()
+    expect(prisma.attendance.updateMany).not.toHaveBeenCalled()
+    expect(prisma.bookingEmailNotification.upsert).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it("returns disabled with no database call, and sanitized 503 on enabled missing config", async () => {
     delete process.env.BOOKING_EMAIL_ENABLED
     const off = await GET(request("Bearer test-cron-secret"))
@@ -165,6 +264,7 @@ describe("internal recovery route", () => {
     const missing = await GET(request("Bearer test-cron-secret"))
     expect(missing.status).toBe(503)
     expect(await missing.json()).toEqual({ error: "unavailable" })
+    expect(prisma.attendance.findMany).not.toHaveBeenCalled()
     expect(prisma.bookingEmailNotification.findMany).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
   })
