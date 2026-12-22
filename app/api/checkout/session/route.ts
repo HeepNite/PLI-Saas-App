@@ -464,6 +464,9 @@ async function handleCheckoutSession(req: Request) {
         linkedFromCourseSlug: validation.linkedFromCourseSlug || "",
         ...heritagePinMetadata,
         ...promotionMetadata,
+        ...(trustedChannel === "public_booking" && photoContext !== FLOW_CONTEXT.KIOSK_TERMINAL && !isMobileQrCheckInBooking
+          ? { bookingEmailSource: "public_booking" }
+          : {}),
       },
     })
 
