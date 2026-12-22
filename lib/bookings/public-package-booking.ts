@@ -3,9 +3,13 @@ import { ACTIVE_BOOKING_STATUSES } from "@/lib/attendance-constants"
 import { DEFAULT_CLASS_CAPACITY } from "@/lib/bookings"
 import { buildSessionStartsAt, getAvailableTimesForCourseDateFromCourse, getCourseBySlug, isTimeAllowedForCourseDate, type ScheduleCourseLike } from "@/lib/class-schedule"
 import { holdPackageCreditForAttendanceTx } from "@/lib/packages"
+import { recoverPendingPackageBookingEmails } from "@/lib/booking-email/booking-hooks"
+import { isValidBookingConfirmation } from "@/lib/booking-email/outbox"
 
 type PublicPackageBookingInput = {
   userId: string
+  /** Resolved server-side for the authenticated booking owner, never from the request. */
+  recipientEmail?: string
   courseSlug: string
   date: string
   time: string
@@ -44,7 +48,7 @@ export async function reservePublicPackageBooking(
     return { kind: "invalid_slot" as const }
   }
 
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     const sessionWhere = { courseSlug_startsAt: { courseSlug: input.courseSlug, startsAt } }
     const existingSession = await tx.classSession.findUnique({ where: sessionWhere })
     if (existingSession) {
@@ -116,6 +120,13 @@ export async function reservePublicPackageBooking(
     })
     if (occupancy >= (session.capacity || DEFAULT_CLASS_CAPACITY)) return { kind: "class_full" as const }
 
+    const { recipientEmail: recipient } = input
+    const { title: courseTitle, startsAt: sessionStartsAt, durationMinutes } = session
+    const bookingEmailIntent = process.env.BOOKING_EMAIL_ENABLED === "true" && recipient && courseTitle &&
+      isValidBookingConfirmation({ dedupeKey: "attendance", recipient, courseTitle,
+        startsAt: sessionStartsAt, durationMinutes: durationMinutes ?? undefined })
+      ? { recipient, courseTitle, startsAt: sessionStartsAt.toISOString(), durationMinutes }
+      : undefined
     const attendance = await tx.attendance.create({
       data: {
         userId: input.userId,
@@ -127,6 +138,7 @@ export async function reservePublicPackageBooking(
           packagePurchaseId: selectedPackage.id,
           date: input.date,
           time: input.time,
+          ...(bookingEmailIntent ? { bookingEmailIntent } : {}),
         },
       },
     })
@@ -150,4 +162,13 @@ export async function reservePublicPackageBooking(
       replayed: false,
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+
+  if (result.kind === "reserved" && process.env.BOOKING_EMAIL_ENABLED === "true") {
+    try {
+      await recoverPendingPackageBookingEmails(db, result.attendanceId)
+    } catch {
+      console.warn("booking_email_package_enqueue_failed")
+    }
+  }
+  return result
 }

@@ -3,6 +3,7 @@ import { auth, clerkClient } from "@clerk/nextjs/server"
 import { prisma } from "@/lib/prisma"
 import { upsertUserByIdentifiers } from "@/lib/users"
 import { reservePublicPackageBooking } from "@/lib/bookings/public-package-booking"
+import { scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
 import { parseIsoDate, parseTime24 } from "@/lib/class-schedule"
 import { getCatalogFrontData } from "@/lib/catalog-courses"
 import { buildRateLimitKey, consumeRateLimit, getClientIp } from "@/lib/security/rate-limit"
@@ -59,14 +60,22 @@ export async function POST(req: Request) {
     if (!authoritativeCourse) {
       return NextResponse.json({ error: "The selected class is not available." }, { status: 400 })
     }
+    // Identity resolution can return a row linked to another Clerk account; do not email it.
+    const recipientEmail = process.env.BOOKING_EMAIL_ENABLED === "true" && dbUser.clerkId === authResult.userId
+      ? dbUser.email || clerkUser.primaryEmailAddress?.emailAddress
+      : undefined
     const result = await reservePublicPackageBooking(prisma, {
       userId: dbUser.id,
       courseSlug,
       date,
       time,
       authoritativeCourse,
+      ...(recipientEmail ? { recipientEmail } : {}),
     })
-    if (result.kind === "reserved") return NextResponse.json({ ok: true, ...result })
+    if (result.kind === "reserved") {
+      if (recipientEmail) scheduleBookingEmailDispatch(prisma)
+      return NextResponse.json({ ok: true, ...result })
+    }
     if (result.kind === "no_package" || result.kind === "no_credits") {
       return NextResponse.json({ ok: false, reason: result.kind })
     }
