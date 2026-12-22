@@ -46,7 +46,7 @@ const mockPrisma = {
     findUnique: (...args: unknown[]) => mockStripeWebhookEventFindUnique(...args),
     update: (...args: unknown[]) => mockStripeWebhookEventUpdate(...args),
   },
-  attendance: { updateMany: vi.fn() },
+  attendance: { findFirst: vi.fn(), updateMany: vi.fn() },
   dayOfWeekPurchaseCount: {
     findUnique: (...args: unknown[]) => mockDayOfWeekFindUnique(...args),
     update: (...args: unknown[]) => mockDayOfWeekUpdate(...args),
@@ -1289,6 +1289,221 @@ describe("stripe webhook checkout session persistence", () => {
         data: expect.objectContaining({ status: "failed" }),
       }))
       expectNoMail()
+    })
+
+    describe("receipt repair", () => {
+      const paid = { ...paidPurchase, status: "paid", email: "changed@example.com", metadata: {} }
+      const primary = storedAttendance()
+      const child = storedAttendance("child@example.com", "attendance_2", "Bachata", "purchase_child_1")
+      const childPurchase = { id: "purchase_child_1", userId: owner.id, status: "unpaid" }
+      const expectResponse = async (status: number, body: string) => {
+        const response = await sendInternalEvent()
+        expect(response.status).toBe(status)
+        expect(await response.text()).toBe(body)
+      }
+      const duplicate = async (status = "completed") => {
+        const { Prisma } = await import("@prisma/client")
+        mockStripeWebhookEventCreate.mockRejectedValue(new Prisma.PrismaClientKnownRequestError("exists", { code: "P2002", clientVersion: "test" }))
+        mockStripeWebhookEventFindUnique.mockResolvedValue({ status })
+      }
+      const expectNoFulfillment = () => {
+        expect(mockUpsertUserByIdentifiers).not.toHaveBeenCalled()
+        expect(mockPurchaseUpsert).not.toHaveBeenCalled()
+        expect(mockPurchaseUpdate).not.toHaveBeenCalled()
+        expect(mockPurchaseCreate).not.toHaveBeenCalled()
+        expect(mockSyncPackagePurchaseFromPaidPurchase).not.toHaveBeenCalled()
+        expect(mockSyncScheduledAttendanceFromPurchase).not.toHaveBeenCalled()
+        expect(mockAwardPointsFromRule).not.toHaveBeenCalled()
+        expect(mockDayOfWeekUpdate).not.toHaveBeenCalled()
+      }
+      const queued = () => mockEnqueueBookingConfirmation.mock.calls.map(([, job]) => [job.dedupeKey, job.recipient])
+      const cleared = () => mockPrisma.attendance.updateMany.mock.calls.map(([args]) => args.where.id)
+
+      beforeEach(() => {
+        mockPrisma.attendance.findFirst.mockReset().mockResolvedValue(null)
+        mockPurchaseFindUnique.mockImplementation(async ({ where }) => where.parentPurchaseId ? null : paid)
+      })
+
+      it.each(["paid checkout", "unpaid then paid checkout", "payment intent"])(
+        "acknowledges first %s with a failed primary receipt, queues the healthy child, then repairs only the primary", async (delivery) => {
+          const metadata = { ...publicMetadata, consecutivePriceCents: "500", consecutiveLinkedCourseSlug: "bachata" }
+          const isIntent = delivery === "payment intent"
+          const wasUnpaid = delivery === "unpaid then paid checkout"
+          mockPurchaseFindUnique.mockResolvedValue(null)
+          if (wasUnpaid) {
+            mockConstructEvent.mockReturnValue(checkout(metadata, "unpaid"))
+            await expectAcknowledged(await sendInternalEvent())
+            expect(mockSyncScheduledAttendanceFromPurchase).not.toHaveBeenCalled()
+            expect(mockSyncPackagePurchaseFromPaidPurchase).not.toHaveBeenCalled()
+            expectNoMail()
+            mockPurchaseFindUnique.mockResolvedValue({ ...paid, status: "unpaid" })
+            mockPurchaseFindFirst.mockResolvedValue(childPurchase)
+          }
+          mockConstructEvent.mockReturnValue(isIntent ? intent(metadata) : checkout(metadata))
+          mockSyncScheduledAttendanceFromPurchase.mockResolvedValueOnce({ attendance: primary }).mockResolvedValueOnce({ attendance: child })
+          mockEnqueueBookingConfirmation.mockRejectedValueOnce(new Error("outbox unavailable"))
+
+          await expectAcknowledged(await sendInternalEvent())
+          expect(mockStripeWebhookEventUpdate).toHaveBeenCalledBefore(mockEnqueueBookingConfirmation)
+          expect(queued()).toEqual([["attendance:attendance_1", primary.metadata.bookingEmailIntent.recipient], ["attendance:attendance_2", "child@example.com"]])
+          expect(cleared()).toEqual([child.id])
+          expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledOnce()
+          expect(mockPurchaseUpsert.mock.calls.map(([args]) => args.update.status)).toEqual(wasUnpaid ? ["unpaid", "paid"] : ["paid"])
+
+          await duplicate()
+          mockPurchaseFindUnique.mockImplementation(async ({ where }) => where.parentPurchaseId ? childPurchase : paid)
+          mockPrisma.attendance.findFirst.mockImplementation(async ({ where }) => where.metadata.equals === paid.id ? primary : null)
+          await expectResponse(200, "Event already processed")
+          expect(queued()).toHaveLength(3)
+          expect(queued().at(-1)).toEqual(queued()[0])
+          expect(cleared()).toEqual([child.id, primary.id])
+          expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledTimes(2)
+          expect(mockPurchaseUpsert).toHaveBeenCalledTimes(wasUnpaid ? 2 : 1)
+          expect(mockPurchaseCreate).toHaveBeenCalledOnce()
+          expect(mockSyncPackagePurchaseFromPaidPurchase).toHaveBeenCalledOnce()
+          expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledTimes(2)
+          expect(mockAwardPointsFromRule).toHaveBeenCalledOnce()
+          expect(mockStripeWebhookEventUpdate).toHaveBeenCalledTimes(wasUnpaid ? 2 : 1)
+        },
+      )
+
+      it.each([false, true])("repairs an already-paid PaymentIntent without fulfilling (enqueue fails: %s)", async (fails) => {
+        mockConstructEvent.mockReturnValue(intent())
+        mockPrisma.attendance.findFirst.mockResolvedValue(primary)
+        if (fails) mockEnqueueBookingConfirmation.mockRejectedValueOnce(new Error("outbox unavailable"))
+
+        if (fails) {
+          await expectResponse(500, "Webhook handler failed")
+          expect(cleared()).toEqual([])
+          expect(mockScheduleBookingEmailDispatch).not.toHaveBeenCalled()
+          await duplicate()
+          await expectResponse(200, "Event already processed")
+        } else {
+          await expectAcknowledged(await sendInternalEvent())
+        }
+        expect(mockPrisma.attendance.findFirst).toHaveBeenCalledWith({ where: {
+          userId: paid.userId, metadata: { path: ["purchaseId"], equals: paid.id },
+          AND: [{ metadata: { path: ["bookingEmailIntent", "kind"], equals: "public_paid_booking" } }],
+        } })
+        expect(mockStripeWebhookEventUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          data: expect.objectContaining({ status: "completed" }),
+        }))
+        expect(mockStripeWebhookEventUpdate).toHaveBeenCalledBefore(mockEnqueueBookingConfirmation)
+        expect(queued()).toEqual(Array.from({ length: fails ? 2 : 1 }, () => ["attendance:attendance_1", paidPurchase.email]))
+        expect(cleared()).toEqual([primary.id])
+        expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledOnce()
+        expectNoFulfillment()
+      })
+
+      it.each([owner.id, "other_user"])("repairs completed hosted events only for the bound owner and child (%s)", async (childOwner) => {
+        mockConstructEvent.mockReturnValue(checkout())
+        await duplicate()
+        mockPurchaseFindUnique.mockImplementation(async ({ where }) => where.parentPurchaseId ? { ...childPurchase, userId: childOwner } : paid)
+        mockPrisma.attendance.findFirst.mockImplementation(async ({ where }) => where.metadata.equals === paid.id ? primary : child)
+
+        await expectResponse(200, "Event already processed")
+
+        const expected = childOwner === owner.id ? [primary, child] : [primary]
+        expect(mockPurchaseFindUnique.mock.calls.map(([args]) => args.where)).toEqual([
+          { stripeCheckoutSessionId: "cs_public" }, { parentPurchaseId: paid.id },
+        ])
+        expect(mockPrisma.attendance.findFirst.mock.calls.map(([args]) => [args.where.userId, args.where.metadata.equals])).toEqual(
+          expected.map((row) => [owner.id, row.metadata.purchaseId]),
+        )
+        expect(queued()).toEqual(expected.map((row) => [`attendance:${row.id}`, row.metadata.bookingEmailIntent.recipient]))
+        expect(cleared()).toEqual(expected.map((row) => row.id))
+        expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledTimes(expected.length)
+        expect(mockStripeWebhookEventUpdate).not.toHaveBeenCalled()
+        expectNoFulfillment()
+      })
+
+      it("returns 503 for failed duplicate repair but still sends the healthy child to the outbox", async () => {
+        mockConstructEvent.mockReturnValue(checkout())
+        await duplicate()
+        mockPurchaseFindUnique.mockImplementation(async ({ where }) => where.parentPurchaseId ? childPurchase : paid)
+        mockPrisma.attendance.findFirst.mockResolvedValueOnce(primary).mockResolvedValueOnce(child).mockResolvedValueOnce(primary)
+        mockEnqueueBookingConfirmation.mockRejectedValueOnce(new Error("outbox unavailable"))
+
+        await expectResponse(503, "Booking email repair unavailable")
+        expect(cleared()).toEqual([child.id])
+        expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledOnce()
+        await expectResponse(200, "Event already processed")
+
+        expect(queued()).toEqual([
+          ["attendance:attendance_1", paidPurchase.email], ["attendance:attendance_2", "child@example.com"],
+          ["attendance:attendance_1", paidPurchase.email],
+        ])
+        expect(cleared()).toEqual([child.id, primary.id])
+        expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledTimes(2)
+        expect(mockStripeWebhookEventUpdate).not.toHaveBeenCalled()
+        expectNoFulfillment()
+      })
+
+      it("does not backfill a booking confirmed during a pause when Stripe redelivers later", async () => {
+        vi.stubEnv("BOOKING_EMAIL_ENABLED", "false")
+        mockConstructEvent.mockReturnValue(checkout())
+        mockSyncScheduledAttendanceFromPurchase.mockResolvedValue({ attendance: { ...primary, metadata: { purchaseId: paid.id } } })
+        await expectAcknowledged(await sendInternalEvent())
+        expectNoMail()
+
+        vi.stubEnv("BOOKING_EMAIL_ENABLED", "true")
+        await duplicate()
+        await expectResponse(200, "Event already processed")
+        expectNoMail()
+        expect(mockPrisma.attendance.findFirst).toHaveBeenCalledOnce()
+        expect(mockPurchaseUpsert).toHaveBeenCalledOnce()
+        expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledOnce()
+        expect(mockAwardPointsFromRule).toHaveBeenCalledOnce()
+      })
+
+      it.each([
+        { label: "legacy", claim: "legacy" },
+        { label: "manual resolution", claim: "manual_resolution" },
+        { label: "unpaid signed event", event: checkout(publicMetadata, "unpaid") },
+        { label: "unmarked kiosk or QR event", event: checkout({ checkoutChannel: "public_booking", flowContext: "qr_phone" }) },
+        { label: "unpaid purchase", purchase: { ...paid, status: "unpaid" } },
+        { label: "missing purchase", purchase: null },
+        { label: "disabled", disabled: true },
+      ])("does not repair $label duplicates", async ({ claim, event, purchase, disabled }) => {
+        await duplicate(claim)
+        mockConstructEvent.mockReturnValue(event ?? checkout())
+        mockPrisma.attendance.findFirst.mockResolvedValue(primary)
+        if (purchase !== undefined) mockPurchaseFindUnique.mockResolvedValue(purchase)
+        if (disabled) vi.stubEnv("BOOKING_EMAIL_ENABLED", "false")
+
+        await expectResponse(200, "Event already processed")
+
+        expect(mockPrisma.attendance.findFirst).not.toHaveBeenCalled()
+        expect(mockStripeWebhookEventUpdate).not.toHaveBeenCalled()
+        expectNoMail()
+        expectNoFulfillment()
+      })
+
+      it("keeps the already-bound unpaid PaymentIntent fast path without attempting mail", async () => {
+        mockConstructEvent.mockReturnValue(intent())
+        mockPurchaseFindUnique.mockResolvedValue({ ...paid, status: "unpaid" })
+        mockPrisma.attendance.findFirst.mockResolvedValue(primary)
+        await expectAcknowledged(await sendInternalEvent())
+        expect(mockPrisma.attendance.findFirst).not.toHaveBeenCalled()
+        expectNoMail()
+        expectNoFulfillment()
+      })
+
+      it.each([false, true])("returns completion-write 500 without mail (already paid: %s)", async (alreadyPaid) => {
+        mockConstructEvent.mockReturnValue(intent())
+        if (!alreadyPaid) mockPurchaseFindUnique.mockResolvedValue(null)
+        mockSyncScheduledAttendanceFromPurchase.mockResolvedValue({ attendance: primary })
+        mockPrisma.attendance.findFirst.mockResolvedValue(primary)
+        mockStripeWebhookEventUpdate.mockRejectedValue(new Error("completion write unavailable"))
+
+        await expectResponse(500, "Webhook completion could not be recorded")
+
+        expect(mockStripeWebhookEventUpdate.mock.calls.map(([args]) => args.data.status)).toEqual(["completed", "completed", "completed"])
+        expect(mockPurchaseUpsert).toHaveBeenCalledTimes(alreadyPaid ? 0 : 1)
+        expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledTimes(alreadyPaid ? 0 : 1)
+        expect(mockPrisma.attendance.findFirst).not.toHaveBeenCalled()
+        expectNoMail()
+      })
     })
   })
 

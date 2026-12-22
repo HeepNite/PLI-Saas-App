@@ -20,7 +20,7 @@ import {
   VERIFY_COLLECTED_THEN_CARD_SUCCEEDED,
 } from "@/lib/stripe-failure"
 import { syncScheduledAttendanceFromPurchase } from "@/lib/bookings"
-import { recoverPaidBookingEmail, scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
+import { paidBookingIntentFilter, recoverPaidBookingEmail, scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
 import { awardPointsFromRule } from "@/lib/points/service"
 import { POINTS_RULE_KEYS } from "@/lib/points/constants"
 import { normalizePhone } from "@/lib/shared"
@@ -552,15 +552,72 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams): Promise<P
       }
     }
 
-    // The caller records business completion before enqueueing the saved intents.
-    if (publicBookingOwner) return async () => {
-      for (const booking of [primaryBooking, consecutiveBooking]) {
-        if (booking?.attendance.userId === user.id && await recoverPaidBookingEmail(prisma, booking.attendance)) {
-          scheduleBookingEmailDispatch(prisma)
-        }
-      }
+    // First delivery still acknowledges successful fulfillment even if mail fails.
+    if (publicBookingOwner) return () => enqueuePaidBookingEmails(
+      [primaryBooking, consecutiveBooking],
+      (booking) => booking?.attendance.userId === user.id ? booking.attendance : null,
+    ).catch(() => { console.warn("booking_email_paid_enqueue_failed") })
+  }
+}
+
+type PaidBookingEmailRow = Parameters<typeof recoverPaidBookingEmail>[1]
+
+async function enqueuePaidBookingEmails<T>(bookings: readonly T[], readAttendance: (booking: T) => PaidBookingEmailRow | Promise<PaidBookingEmailRow>) {
+  let failed = false
+  for (const booking of bookings) {
+    try {
+      if (await recoverPaidBookingEmail(prisma, await readAttendance(booking))) scheduleBookingEmailDispatch(prisma)
+    } catch {
+      // A failed lookup or enqueue must not prevent recovery of the other class.
+      failed = true
     }
   }
+  if (failed) throw new Error("booking_email_paid_enqueue_failed")
+}
+
+function canRepairPaidPublicBooking(meta: StripeMetadata) {
+  return process.env.BOOKING_EMAIL_ENABLED === "true" && meta.bookingEmailSource === "public_booking"
+}
+
+async function repairPaidPublicBooking(where: UpsertWhere) {
+  const paid = await prisma.purchase.findUnique({ where, select: { id: true, userId: true, status: true, metadata: true } })
+  if (!paid || paid.status !== "paid" || isVerifyCollectedAtDesk(paid.metadata)) return
+
+  await enqueuePaidBookingEmails(["primary", "consecutive"], async (part) => {
+    let purchaseId = paid.id
+    if (part === "consecutive") {
+      const child = await prisma.purchase.findUnique({
+        where: { parentPurchaseId: paid.id }, select: { id: true, userId: true },
+      })
+      // A child recorded at unpaid checkout may still have a valid paid attendance intent.
+      if (child?.userId !== paid.userId) return null
+      purchaseId = child.id
+    }
+    return prisma.attendance.findFirst({ where: {
+      userId: paid.userId,
+      metadata: { path: ["purchaseId"], equals: purchaseId },
+      AND: [{ metadata: paidBookingIntentFilter }],
+    } })
+  })
+}
+
+async function repairCompletedPublicBooking(event: Stripe.Event) {
+  let purchaseWhere: UpsertWhere
+  if (event.type === "checkout.session.completed") {
+    const session = event.data.object
+    if (session.payment_status !== "paid" || !canRepairPaidPublicBooking(pickStripeMetadata(session.metadata))) return
+    purchaseWhere = { stripeCheckoutSessionId: session.id }
+  } else if (event.type === "payment_intent.succeeded") {
+    const intent = event.data.object
+    if (intent.status !== "succeeded" || !canRepairPaidPublicBooking(pickStripeMetadata(intent.metadata))) return
+    purchaseWhere = { stripePaymentIntentId: intent.id }
+  } else {
+    return
+  }
+
+  // The claim's duplicate result also covers manual-resolution and legacy rows.
+  const claim = await prisma.stripeWebhookEvent.findUnique({ where: { eventId: event.id }, select: { status: true } })
+  if (claim?.status === "completed") await repairPaidPublicBooking(purchaseWhere)
 }
 
 /**
@@ -688,7 +745,7 @@ async function handleCheckoutSession(session: Stripe.Checkout.Session, eventId: 
   })
 }
 
-async function handlePaymentIntent(intent: Stripe.PaymentIntent, eventId: string, settledAt: Date): Promise<PaidEventOutcome> {
+async function handlePaymentIntent(intent: Stripe.PaymentIntent, eventId: string, settledAt: Date, succeededEvent: boolean): Promise<PaidEventOutcome> {
   const amount = intent.amount ?? 0
   const currency = intent.currency || "usd"
   const meta = pickStripeMetadata(intent.metadata)
@@ -706,7 +763,12 @@ async function handlePaymentIntent(intent: Stripe.PaymentIntent, eventId: string
   if (existingByIntent && isVerifyCollectedAtDesk(existingByIntent.metadata)) {
     return recordCollectedAtDeskManualResolution(eventId, existingByIntent.id)
   }
-  if (existingByIntent) return
+  if (existingByIntent) {
+    if (succeededEvent && intent.status === "succeeded" && canRepairPaidPublicBooking(meta)) {
+      return () => repairPaidPublicBooking({ stripePaymentIntentId: intent.id })
+    }
+    return
+  }
 
   if (meta.specialEventKey) {
     resolveTrustedSpecialMetadata(meta, amount, currency)
@@ -1408,6 +1470,12 @@ export async function POST(req: Request) {
   // No StripeWebhookEvent row is ever written for a signature failure (handled above).
   const claim = await claimStripeWebhookEvent(event.id, event.type)
   if (claim === "duplicate") {
+    try {
+      await repairCompletedPublicBooking(event)
+    } catch {
+      console.warn("booking_email_replay_repair_failed")
+      return new NextResponse("Booking email repair unavailable", { status: 503 })
+    }
     return new NextResponse("Event already processed", { status: 200 })
   }
   if (claim === "in-flight") {
@@ -1425,10 +1493,8 @@ export async function POST(req: Request) {
         outcome = await handleCheckoutSession(event.data.object as Stripe.Checkout.Session, event.id, new Date(event.created * 1000))
         break
       case "payment_intent.succeeded":
-        outcome = await handlePaymentIntent(event.data.object as Stripe.PaymentIntent, event.id, new Date(event.created * 1000))
-        break
       case "payment_intent.amount_capturable_updated":
-        outcome = await handlePaymentIntent(event.data.object as Stripe.PaymentIntent, event.id, new Date(event.created * 1000))
+        outcome = await handlePaymentIntent(event.data.object, event.id, new Date(event.created * 1000), event.type === "payment_intent.succeeded")
         break
       case "payment_intent.payment_failed":
         await handlePaymentIntentFailure(event)
@@ -1463,8 +1529,9 @@ export async function POST(req: Request) {
     try {
       await outcome()
     } catch {
-      // Keep fulfilled events acknowledged; the durable intent remains recoverable.
+      // The claim is completed, so Stripe's retry can only repair mail.
       console.warn("booking_email_paid_enqueue_failed")
+      return new NextResponse("Webhook handler failed", { status: 500 })
     }
   }
 
