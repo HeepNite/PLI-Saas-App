@@ -17,9 +17,11 @@ const metadata = { source: "public_booking_package", other: "first", bookingEmai
 
 function fakeAttendance(initial: object = metadata) {
   let stored: Record<string, unknown> = { ...initial }
+  const read = async () => stored.bookingEmailIntent ? [{ id: "a1", metadata: stored }] : []
   const db = {
+    $queryRaw: vi.fn(read),
     attendance: {
-      findMany: vi.fn(async () => stored.bookingEmailIntent ? [{ id: "a1", metadata: stored }] : []),
+      findMany: vi.fn(read),
       updateMany: vi.fn(async ({ where, data }: {
         where: { id: string; metadata: { equals: object } }; data: { metadata: Record<string, unknown> }
       }) => {
@@ -116,7 +118,7 @@ describe("post-response booking mail", () => {
     expect(dispatch).not.toHaveBeenCalled()
   })
 
-  it("recovers before dispatch after response and logs only fixed warnings on failure", async () => {
+  it.each(["dispatch", "recovery"] as const)("dispatches after response and sanitizes %s failures", async (failure) => {
     const log = vi.spyOn(console, "warn").mockImplementation(() => {})
     const { db } = fakeAttendance()
     vi.stubEnv("BOOKING_EMAIL_SMTP_PASSWORD", undefined)
@@ -126,14 +128,15 @@ describe("post-response booking mail", () => {
     vi.stubEnv("BOOKING_EMAIL_SMTP_PASSWORD", "mock-password")
     after.mockImplementationOnce(() => { throw new Error("private-registration") })
     expect(() => scheduleBookingEmailDispatch(db as never)).not.toThrow()
-    dispatch.mockRejectedValueOnce(new Error("private-smtp"))
+    if (failure === "recovery") db.$queryRaw.mockRejectedValueOnce(new Error("private-query"))
+    else dispatch.mockRejectedValueOnce(new Error("private-smtp"))
     scheduleBookingEmailDispatch(db as never)
     expect(after).toHaveBeenCalledTimes(2)
-    expect(db.attendance.findMany).not.toHaveBeenCalled()
+    expect(db.$queryRaw).not.toHaveBeenCalled()
     expect(dispatch).not.toHaveBeenCalled()
 
     await expect(after.mock.calls[1][0]()).resolves.toBeUndefined()
-    expect(db.attendance.updateMany).toHaveBeenCalledBefore(dispatch)
+    expect(failure === "recovery" ? db.$queryRaw : db.attendance.updateMany).toHaveBeenCalledBefore(dispatch)
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(db)
     expect(log.mock.calls).toEqual([
       ["booking_email_dispatch_registration_failed"],
