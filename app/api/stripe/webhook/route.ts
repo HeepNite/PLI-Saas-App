@@ -1474,7 +1474,6 @@ export async function POST(req: Request) {
       await repairCompletedPublicBooking(event)
     } catch {
       console.warn("booking_email_replay_repair_failed")
-      return new NextResponse("Booking email repair unavailable", { status: 503 })
     }
     return new NextResponse("Event already processed", { status: 200 })
   }
@@ -1529,9 +1528,8 @@ export async function POST(req: Request) {
     try {
       await outcome()
     } catch {
-      // The claim is completed, so Stripe's retry can only repair mail.
+      // Mail recovery is independent of the completed Stripe claim.
       console.warn("booking_email_paid_enqueue_failed")
-      return new NextResponse("Webhook handler failed", { status: 500 })
     }
   }
 

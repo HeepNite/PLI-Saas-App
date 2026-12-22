@@ -1367,19 +1367,17 @@ describe("stripe webhook checkout session persistence", () => {
         },
       )
 
-      it.each([false, true])("repairs an already-paid PaymentIntent without fulfilling (enqueue fails: %s)", async (fails) => {
+      it.each([false, true])("acknowledges an already-paid PaymentIntent without fulfilling (enqueue fails: %s)", async (fails) => {
         mockConstructEvent.mockReturnValue(intent())
         mockPrisma.attendance.findFirst.mockResolvedValue(primary)
         if (fails) mockEnqueueBookingConfirmation.mockRejectedValueOnce(new Error("outbox unavailable"))
 
+        await expectAcknowledged(await sendInternalEvent())
         if (fails) {
-          await expectResponse(500, "Webhook handler failed")
           expect(cleared()).toEqual([])
           expect(mockScheduleBookingEmailDispatch).not.toHaveBeenCalled()
           await duplicate()
           await expectResponse(200, "Event already processed")
-        } else {
-          await expectAcknowledged(await sendInternalEvent())
         }
         expect(mockPrisma.attendance.findFirst).toHaveBeenCalledWith({ where: {
           userId: paid.userId, metadata: { path: ["purchaseId"], equals: paid.id },
@@ -1417,14 +1415,14 @@ describe("stripe webhook checkout session persistence", () => {
         expectNoFulfillment()
       })
 
-      it("returns 503 for failed duplicate repair but still sends the healthy child to the outbox", async () => {
+      it("acknowledges failed duplicate repair and still queues the healthy child", async () => {
         mockConstructEvent.mockReturnValue(checkout())
         await duplicate()
         mockPurchaseFindUnique.mockImplementation(async ({ where }) => where.parentPurchaseId ? childPurchase : paid)
         mockPrisma.attendance.findFirst.mockResolvedValueOnce(primary).mockResolvedValueOnce(child).mockResolvedValueOnce(primary)
         mockEnqueueBookingConfirmation.mockRejectedValueOnce(new Error("outbox unavailable"))
 
-        await expectResponse(503, "Booking email repair unavailable")
+        await expectResponse(200, "Event already processed")
         expect(cleared()).toEqual([child.id])
         expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledOnce()
         await expectResponse(200, "Event already processed")
