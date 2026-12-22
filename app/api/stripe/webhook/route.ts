@@ -20,6 +20,7 @@ import {
   VERIFY_COLLECTED_THEN_CARD_SUCCEEDED,
 } from "@/lib/stripe-failure"
 import { syncScheduledAttendanceFromPurchase } from "@/lib/bookings"
+import { recoverPaidBookingEmail, scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
 import { awardPointsFromRule } from "@/lib/points/service"
 import { POINTS_RULE_KEYS } from "@/lib/points/constants"
 import { normalizePhone } from "@/lib/shared"
@@ -297,7 +298,9 @@ interface ProcessPaidEventParams {
   settledAt: Date
 }
 
-async function processPaidStripeEvent(params: ProcessPaidEventParams) {
+type PaidEventOutcome = "manual_resolution" | (() => Promise<void>) | void
+
+async function processPaidStripeEvent(params: ProcessPaidEventParams): Promise<PaidEventOutcome> {
   const {
     eventId,
     upsertWhere,
@@ -469,7 +472,13 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
     })
     await touchStripeWebhookEventHeartbeat(eventId)
 
-    await syncScheduledAttendanceFromPurchase({
+    // Use the signed event marker, not merged purchase metadata. Guests have a
+    // signed guest marker and still must own the resolved Purchase.
+    const publicBookingOwner = meta.bookingEmailSource === "public_booking" && purchase.userId === user.id &&
+      (meta.userId === "guest" || (Boolean(meta.userId) && meta.userId === user.clerkId))
+    const recipient = purchase.email ?? user.email
+    const publicBookingEmail = publicBookingOwner && recipient ? { recipient } : undefined
+    const primaryBooking = await syncScheduledAttendanceFromPurchase({
       userId: user.id,
       purchaseId: purchase.id,
       courseSlug,
@@ -486,11 +495,13 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
         hasPackagePurchase: Boolean(packagePurchase?.id),
       }),
       source,
+      ...(publicBookingEmail ? { publicBookingEmail } : {}),
     })
     await touchStripeWebhookEventHeartbeat(eventId)
 
+    let consecutiveBooking: Awaited<ReturnType<typeof syncScheduledAttendanceFromPurchase>> | undefined
     if (split.hasConsecutiveSplit && consecutivePurchase?.id) {
-      await syncScheduledAttendanceFromPurchase({
+      consecutiveBooking = await syncScheduledAttendanceFromPurchase({
         userId: user.id,
         purchaseId: consecutivePurchase.id,
         courseSlug: split.consecutiveCourseSlug as string,
@@ -506,6 +517,7 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
           hasPackagePurchase: false,
         }),
         source,
+        ...(publicBookingEmail ? { publicBookingEmail } : {}),
       })
       await touchStripeWebhookEventHeartbeat(eventId)
     }
@@ -539,10 +551,17 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
         console.warn("Failed to increment day-of-week purchase counter", { userId: user.id, date: meta.date, err })
       }
     }
+
+    // The caller records business completion before enqueueing the saved intents.
+    if (publicBookingOwner) return async () => {
+      for (const booking of [primaryBooking, consecutiveBooking]) {
+        if (booking?.attendance.userId === user.id && await recoverPaidBookingEmail(prisma, booking.attendance)) {
+          scheduleBookingEmailDispatch(prisma)
+        }
+      }
+    }
   }
 }
-
-type PaidEventOutcome = "manual_resolution" | void
 
 /**
  * Defensive guard: staff marked this purchase "Collected" at the desk, so a card success now
@@ -647,7 +666,7 @@ async function handleCheckoutSession(session: Stripe.Checkout.Session, eventId: 
     return recordCollectedAtDeskManualResolution(eventId, existingPurchase.id)
   }
 
-  await processPaidStripeEvent({
+  return processPaidStripeEvent({
     eventId,
     upsertWhere: { stripeCheckoutSessionId: session.id },
     upsertCreateIds: {
@@ -725,7 +744,7 @@ async function handlePaymentIntent(intent: Stripe.PaymentIntent, eventId: string
     select: { metadata: true },
   })
 
-  await processPaidStripeEvent({
+  return processPaidStripeEvent({
     eventId,
     upsertWhere: { stripePaymentIntentId: intent.id },
     upsertCreateIds: { stripePaymentIntentId: intent.id },
@@ -1439,6 +1458,15 @@ export async function POST(req: Request) {
 
   const completionRecorded = await markEventCompletedWithRetry(event.id, event.type)
   if (!completionRecorded) return new NextResponse("Webhook completion could not be recorded", { status: 500 })
+
+  if (outcome) {
+    try {
+      await outcome()
+    } catch {
+      // Keep fulfilled events acknowledged; the durable intent remains recoverable.
+      console.warn("booking_email_paid_enqueue_failed")
+    }
+  }
 
   return NextResponse.json({ received: true })
 }
