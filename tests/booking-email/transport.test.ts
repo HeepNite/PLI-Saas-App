@@ -43,6 +43,13 @@ const enable = () => {
   process.env.BOOKING_EMAIL_SMTP_PASSWORD = "mock-secret-never-log"
 }
 
+const invalidDomains = [
+  "localhost", ".example.org", "example..org", "example.org.",
+  "-mail.example.org", "mail-.example.org", "mail_box.example.org",
+]
+const smtpHostAtLimit = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(61)}`
+const longRecipientDomain = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.org`
+
 const rejectsWithoutSMTP = async (input: BookingEmailMessage) => {
   await expect(sendBookingConfirmation(input)).rejects.toMatchObject({
     name: "BookingEmailError", code: "INVALID_MESSAGE", message: "Booking email invalid_message",
@@ -75,6 +82,30 @@ describe("booking confirmation transport", () => {
     expect(String(failure)).not.toMatch(/secret.invalid|mock-secret-never-log/)
     expect(createTransport).not.toHaveBeenCalled()
   })
+
+  it.each(["MaIl-02.Example.ORG", `${"a".repeat(64)}.org`, smtpHostAtLimit])(
+    "keeps the configured SMTP host %s unchanged",
+    (host) => {
+      enable()
+      process.env.BOOKING_EMAIL_SMTP_HOST = host
+      expect(getBookingEmailConfig()).toEqual({
+        host, port: 465, user: "institute@palladiumlatin.art", password: "mock-secret-never-log",
+      })
+    },
+  )
+
+  it.each([...invalidDomains, `${smtpHostAtLimit}e`])(
+    "rejects the SMTP host %s without contacting SMTP",
+    async (host) => {
+      enable()
+      process.env.BOOKING_EMAIL_SMTP_HOST = host
+      await expect(sendBookingConfirmation(message)).rejects.toMatchObject({
+        name: "BookingEmailError", code: "CONFIGURATION", message: "Booking email configuration",
+      })
+      expect(createTransport).not.toHaveBeenCalled()
+      expect(sendMail).not.toHaveBeenCalled()
+    },
+  )
 
   it("uses fixed sender and secure TLS with bounded timeouts and closes after accepted delivery", async () => {
     enable()
@@ -110,10 +141,16 @@ describe("booking confirmation transport", () => {
     },
   )
 
+  it.each(invalidDomains)("rejects the recipient domain %s before SMTP", async (domain) => {
+    enable()
+    await rejectsWithoutSMTP({ ...message, recipient: `student@${domain}` })
+  })
+
   it.each([
     ["65-character local part", `${"a".repeat(65)}@example.org`],
     ["64-character first DNS label", `a@${"b".repeat(64)}.org`],
     ["64-character interior DNS label", `a@example.${"b".repeat(64)}.org`],
+    ["255-character address", `${"a".repeat(59)}@${longRecipientDomain}`],
   ])("rejects a %s before SMTP", async (_description, recipient) => {
     enable()
     sendMail.mockResolvedValue({ accepted: [recipient], rejected: [] })
@@ -130,12 +167,16 @@ describe("booking confirmation transport", () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
-  it("preserves valid plus and dot atoms in a single recipient", async () => {
+  it.each([
+    ["plus and dot atoms", "student.name+classes@example.com"],
+    ["mixed-case domain with a hyphen and digits", "student@MaIl-02.Example.ORG"],
+    ["254-character address", `${"a".repeat(58)}@${longRecipientDomain}`],
+  ])("preserves a valid recipient with %s", async (_description, recipient) => {
     enable()
-    const recipient = "student.name+classes@example.com"
     sendMail.mockResolvedValue({ accepted: [recipient], rejected: [] })
     await expect(sendBookingConfirmation({ ...message, recipient })).resolves.toBeUndefined()
-    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: recipient }))
+    expect(sendMail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: recipient }))
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it("renders stable opaque Message-ID, NY local time, escaped HTML and optional duration", async () => {
