@@ -74,6 +74,7 @@ describe("public checkout intent route", () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
 
   it("charges an eligible delivered-Heritage public booking at the authoritative promotion price", async () => {
@@ -94,6 +95,43 @@ describe("public checkout intent route", () => {
         checkoutChannel: "public_booking",
       }),
     }))
+  })
+
+  it("marks only the trusted public payment intent for later booking email, even with delivery disabled", async () => {
+    vi.stubEnv("BOOKING_EMAIL_ENABLED", "false")
+    const { POST } = await import("@/app/api/public/checkout/intent/route")
+    const response = await POST(new Request("http://localhost/api/public/checkout/intent", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bookingEmailSource: "forged", photoContext: "qr_phone", phone: "+525512345678" }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      clientSecret: "pi_secret_123",
+      account: { clerkUserId: "user_123", created: false, requiresSignIn: false, hasAvatar: false },
+    })
+    expect(mockCreatePaymentIntent).toHaveBeenCalledTimes(1)
+    const metadata = mockCreatePaymentIntent.mock.calls[0][0].metadata
+    expect(metadata.bookingEmailSource).toBe("public_booking")
+    expect(metadata.flowContext).toBe("qr_phone")
+  })
+
+  it("keeps kiosk payment metadata unmarked even through the public wrapper", async () => {
+    const { POST } = await import("@/app/api/public/checkout/intent/route")
+    const response = await POST(new Request("http://localhost/api/public/checkout/intent", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photoContext: "kiosk_terminal", phone: "+525512345678" }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      clientSecret: "pi_secret_123",
+      account: { clerkUserId: "user_123", created: false, requiresSignIn: false, hasAvatar: false },
+    })
+    expect(mockCreatePaymentIntent).toHaveBeenCalledTimes(1)
+    const metadata = mockCreatePaymentIntent.mock.calls[0][0].metadata
+    expect(metadata.flowContext).toBe("kiosk_terminal")
+    expect(metadata).not.toHaveProperty("bookingEmailSource")
   })
 
   it.each([

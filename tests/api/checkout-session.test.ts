@@ -186,6 +186,35 @@ describe("checkout session route", () => {
     })
   })
 
+  it.each([
+    ["external_web", "web_checkout"],
+    ["qr_phone", "hosted_checkout"],
+  ])("does not accept a forged email source through generic hosted checkout (%s)", async (photoContext, paymentSurface) => {
+    const { POST } = await import("@/app/api/checkout/session/route")
+    const response = await POST(new Request("http://localhost/api/checkout/session?bookingEmailSource=public_booking", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-booking-email-source": "public_booking" },
+      body: JSON.stringify({
+        bookingEmailSource: "public_booking",
+        bookingSource: "public_booking",
+        metadata: { bookingEmailSource: "public_booking" },
+        heritagePinCountryCode: "MX",
+        photoContext,
+        checkInBooking: true,
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      url: "https://stripe.test/session", sessionId: "cs_test_123", expiresAt: "2026-04-12T01:40:00.000Z",
+    })
+    expect(mockCreateCheckoutSession).toHaveBeenCalledTimes(1)
+    const args = mockCreateCheckoutSession.mock.calls[0][0]
+    expect(args.metadata).not.toHaveProperty("bookingEmailSource")
+    expect(args.metadata).toMatchObject({ flowContext: photoContext, paymentSurface })
+    expect(args).not.toHaveProperty("payment_intent_data")
+  })
+
   it("rejects a public campaign checkout without a valid country", async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-10-03T16:00:00.000Z"))
@@ -402,6 +431,7 @@ describe("checkout session route", () => {
         }),
       })
     )
+    expect(mockCreateCheckoutSession.mock.calls[0][0].metadata).not.toHaveProperty("bookingEmailSource")
     expect(mockClearPreparedCheckout).toHaveBeenCalledWith(
       expect.objectContaining({
         terminalAuth: expect.objectContaining({ ok: true }),

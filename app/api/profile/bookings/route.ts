@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma"
 import { upsertUserByIdentifiers } from "@/lib/users"
 import { buildRateLimitKey, consumeRateLimit, getClientIp } from "@/lib/security/rate-limit"
 import { syncScheduledAttendanceFromPurchase } from "@/lib/bookings"
+import { recoverPaidBookingEmail, scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
 import { getCatalogFrontData } from "@/lib/catalog-courses"
 import { SUCCESSFUL_PURCHASE_STATUSES } from "@/lib/purchase-status"
 
@@ -47,7 +48,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Unable to resolve user" }, { status: 500 })
     }
 
-    // Backfill scheduled classes from paid purchases that already have date/time metadata.
+    // Preserve attendance synchronization; only new, future public bookings are email-eligible.
     const paidPurchases = await prisma.purchase.findMany({
       where: {
         userId: dbUser.id,
@@ -63,6 +64,7 @@ export async function GET(req: Request) {
       take: 40,
     })
 
+    const ownsProfile = dbUser.clerkId === authResult.userId
     for (const purchase of paidPurchases) {
       const metadata = purchase.metadata && typeof purchase.metadata === "object"
         ? (purchase.metadata as Record<string, unknown>)
@@ -70,7 +72,11 @@ export async function GET(req: Request) {
       const metaDate = typeof metadata?.date === "string" ? metadata.date : null
       const metaTime = typeof metadata?.time === "string" ? metadata.time : null
       if (!metaDate || !metaTime) continue
-      await syncScheduledAttendanceFromPurchase({
+      // Finalize copies Stripe metadata. Ignore request-provided channel hints;
+      // a guest/unbound Stripe intent is not proof of the signed-in owner's identity.
+      const trustedOwner = ownsProfile && purchase.userId === dbUser.id && metadata?.userId === authResult.userId
+      const recipient = trustedOwner ? (purchase.email ?? (email.trim() ? email : dbUser.email)) : undefined
+      const booking = await syncScheduledAttendanceFromPurchase({
         userId: dbUser.id,
         purchaseId: purchase.id,
         courseSlug: purchase.courseSlug,
@@ -78,7 +84,17 @@ export async function GET(req: Request) {
         date: metaDate,
         time: metaTime,
         packagePurchaseId: purchase.packagePurchases[0]?.id || null,
+        ...(metadata?.bookingEmailSource === "public_booking" && recipient
+          ? { publicBookingEmail: { recipient, upcomingOnly: true } } : {}),
       })
+      // An existing intent already proves confirmation and survives purchase metadata changes.
+      if (ownsProfile && purchase.userId === dbUser.id && booking?.attendance.userId === dbUser.id) {
+        try {
+          if (await recoverPaidBookingEmail(prisma, booking.attendance)) scheduleBookingEmailDispatch(prisma)
+        } catch {
+          console.warn("booking_email_paid_enqueue_failed")
+        }
+      }
     }
 
     const now = new Date()
