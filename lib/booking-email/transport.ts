@@ -3,7 +3,7 @@ import "server-only"
 import { createHash } from "node:crypto"
 import nodemailer from "nodemailer"
 import { isEmail } from "@/lib/shared"
-import { BookingEmailError, getBookingEmailConfig } from "./config"
+import { BookingEmailError, getBookingEmailConfig, isBookingEmailDomain } from "./config"
 import { renderBookingConfirmation } from "./template"
 
 export type BookingEmailMessage = {
@@ -17,12 +17,12 @@ export type BookingEmailMessage = {
 const CONTROL = /[\x00-\x1f\x7f]/
 // isEmail provides the shared baseline; this additionally forbids Nodemailer's
 // address-list/display-name syntax from changing the intended SMTP recipient.
-const SINGLE_ADDRESS = /^[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*@[a-z\d]+(?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d]+(?:[a-z\d-]*[a-z\d])?)+$/i
+const LOCAL_PART = /^[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*$/i
 
 function isSingleAddress(recipient: string): boolean {
-  if (!SINGLE_ADDRESS.test(recipient)) return false
-  const [localPart, domain] = recipient.split("@")
-  return localPart.length <= 64 && domain.split(".").every((label) => label.length <= 63)
+  const separator = recipient.indexOf("@")
+  return separator > 0 && separator <= 64 &&
+    LOCAL_PART.test(recipient.slice(0, separator)) && isBookingEmailDomain(recipient.slice(separator + 1), 63)
 }
 
 export function validateBookingEmailMessage(message: BookingEmailMessage): void {
