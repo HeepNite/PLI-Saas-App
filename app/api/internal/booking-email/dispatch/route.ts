@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import { NextResponse } from "next/server"
 import { getBookingEmailConfig } from "@/lib/booking-email/config"
-import { dispatchBookingEmails } from "@/lib/booking-email/dispatcher"
+import { recoverAndDispatchBookingEmails } from "@/lib/booking-email/booking-hooks"
 import { prisma } from "@/lib/prisma"
 
 export const runtime = "nodejs"
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   }
   try {
     if (!getBookingEmailConfig()) return NextResponse.json({ status: "disabled" })
-    const result = await dispatchBookingEmails(prisma)
+    const result = await recoverAndDispatchBookingEmails(prisma)
     return NextResponse.json(result)
   } catch {
     // Neither configuration nor database error details belong in the response.
