@@ -91,3 +91,10 @@ Source proves only that the app expects `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SEC
 ## Recommended Next Focus
 
 Implement the resolved fixed-event configuration and concurrency policy first, under focused tests. Do not begin the visual landing until server-authoritative pricing, identity resolution, and final-spot behavior are executable contracts.
+
+## January addendum — Production reuse and compatibility gaps
+
+- The production reservation service, Checkout route, signed webhook, and booking persistence read August-specific identity or facts. Pass the selected event through those existing boundaries; changing August constants would risk affecting August purchases and capacity.
+- Reuse the existing August landing/dialog and confirmation/calendar rendering with January facts. The calendar generator currently embeds the August event, and the January flyer is not yet present at the agreed path. Wiring and asset delivery are separate from the config-only change.
+- Manual refund reconciliation remains unproven for January: the existing webhook reversal handling is scoped to a different purchase flow. Check whether existing staff reconciliation can mark the correct January purchase refunded and release its seat only on confirmation.
+- School cash is a compatibility check on existing staff operations: verify any January cash recorded at school is reflected correctly in event capacity without introducing a cash presale. Neither check authorizes operational changes.
