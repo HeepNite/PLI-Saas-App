@@ -320,3 +320,9 @@ Without reading or exposing values, release ownership must verify:
 - Disabling the promotional presentation or moving the deadline forward must stop only new promotional admissions. It must not remove 2000-cent webhook recognition while any bounded pre-deadline Session can still complete.
 - Rollback must preserve existing paid Purchase, ClassSession, Attendance, User, and Stripe Customer records.
 - The video source can be replaced independently through the single configuration value.
+
+## January addendum — Reuse boundaries
+
+- Use a separate fixed config and the `SalsaEvent` union. Later, select the event on the server from the exact checkout discriminator and pass it to existing atomic reservation, hosted Checkout, and signed fulfillment. Bind pending holds, paid records, and bookings to that event; retain the signed metadata, locked-amount checks, idempotency, and existing hold expiry.
+- Pass the config to the same landing and guest dialog, public confirmation, and calendar generator. Render January's flyer and fixed price, use its own success/cancel destinations, and offer its calendar download only after durable confirmation. Keep August's event identity, media, routes, and calendar intact.
+- No alternate payment service, webhook, schema, or staff workflow. This configuration slice does not activate the January flow.

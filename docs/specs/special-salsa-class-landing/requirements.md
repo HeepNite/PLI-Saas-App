@@ -413,3 +413,10 @@ Then the route remains usable without a trapped or duplicate dialog
 ## Open Questions
 
 No product-contract questions remain. Live Stripe readiness and availability of the temporary video file are implementation/release gates, not behavioral ambiguities.
+
+## January addendum — Salsa & Musicalidad (S1–S4)
+
+- A separate guest presale for **Salsa & Musicalidad** with Nikolas Heredia uses the same landing, reservation form, automatic Stripe Checkout, signed webhook, and public confirmation/calendar flow as Salsa de Cali. The January landing is `/salsa-musicalidad`; `/salsa-musicalidad?reserve=1` opens the existing dialog. Use `/images/salsa-musicalidad-nikolas-heredia.jpg` as the flyer, with no video or promotion. August URLs, bookings, and pricing stay unchanged.
+- The class is Sunday, January 10, 2027, 4:00–5:30 PM New York time (start `2027-01-10T21:00:00.000Z`), at `54 Coles St, Jersey City, NJ 07302`. One spot costs US$30; paid spots and active holds share a January capacity of 40. Online presale is Stripe-only; cash is only at the school, outside the presale.
+- No new January reservation at or after 4:00 PM. An already-admitted reservation retains its full 30-minute payment window; a hold started at 3:59 PM can be paid at 4:05 PM.
+- Staff handle refund requests manually through Friday, January 8, 2027 at 4:00 PM New York time (`2027-01-08T21:00:00.000Z`). A seat is released only when the refund is confirmed, not when it is requested.

@@ -204,3 +204,9 @@ Client ticking starts from the server-provided instant and targets the canonical
 - The event owner approves the exact customer-facing refund wording without changing the deadline.
 - Live Stripe configuration is verified operationally with redacted evidence before traffic is sent to the page.
 - If implementation proves the existing schema cannot enforce the resolved hold contract, stop and update this resolution before creating a migration.
+
+## January addendum — Resolved decisions
+
+- Keep August's configuration intact. Define January independently in `lib/special-salsa-class/musicalidad.ts`, using key `salsa-musicalidad-2027-01-10`, checkout kind `salsa-musicalidad`, and course slug `special-salsa-musicalidad-2027-01-10`. Use the established shared field names, a flyer instead of video, and a fixed `3000` cents in `usd` without a promotion.
+- Pass the server-selected config through existing reservation and automatic Stripe Checkout/webhook code, scoped by January identity. Close new January admission at the fixed start instant; do not shorten existing Stripe holds or reject their paid fulfillment solely because the class has started.
+- Keep manual refund reconciliation and school-cash handling as compatibility checks, not new workflows. If existing tools cannot honor January accounting and seat release, record the gap and resolve it before activation; do not add a refund system or enable online cash.
