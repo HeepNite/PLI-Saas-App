@@ -284,6 +284,14 @@ describe("special salsa class public UI", () => {
     expect(html).toContain('aria-haspopup="dialog"')
   })
 
+  it.each([0, 40])("preserves the August media attributes and address class order with %i spots remaining", (remaining) => {
+    const html = renderToStaticMarkup(<SpecialSalsaClassLanding remaining={remaining} />)
+
+    expect.soft(html.includes('data-hero-video="true"')).toBe(true)
+    expect.soft(html.includes('data-hero-video-background="true"')).toBe(true)
+    expect.soft(html.includes('<address data-map-caption="true" class="flex h-9 shrink-0 items-center justify-center whitespace-nowrap bg-[#17171b] px-1 text-center text-[13px] font-bold leading-none tracking-[-0.075em] text-white not-italic">')).toBe(true)
+  })
+
   it("renders one uncropped hero video over a non-video visual background", () => {
     const container = document.createElement("div")
     container.innerHTML = renderToStaticMarkup(<SpecialSalsaClassLanding remaining={40} />)
@@ -836,7 +844,14 @@ describe("special salsa class public UI", () => {
     }
     await act(async () => (document.querySelector("form") as HTMLFormElement).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })))
 
-    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toMatchObject({ phone })
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/checkout/session")
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
+      checkoutKind: "special-salsa-class",
+      attemptId: "a6c05f53-2cc6-4a78-a35e-61daf6f13cb2",
+      name: "Ada Lovelace",
+      phone,
+      email: "ada@example.com",
+    })
 
     await act(async () => root.unmount())
     container.remove()

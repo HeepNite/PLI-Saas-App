@@ -8,9 +8,11 @@ import { Clock3, Pause, Play, Users, Volume2, VolumeX, X } from "lucide-react"
 import {
   SPECIAL_SALSA_CLASS,
   SPECIAL_SALSA_REFUND_POLICY,
+  formatSpecialClassDate,
   formatSpecialClassTime,
   resolveSpecialClassPricing,
 } from "@/lib/special-salsa-class/config"
+import { MUSICALIDAD_REFUND_POLICY, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
 import { formatNationalDraft, getPhoneCountryCatalog, isNationalPhoneDraft, parseCanonicalPhone, parseNationalPhone } from "@/lib/phone"
 
 type FieldName = "name" | "phone" | "email"
@@ -24,6 +26,7 @@ export type BannerReservationRequest = {
   opener: HTMLAnchorElement
 }
 
+const PRESALE_CLOSED = "Presale for this class has closed."
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/
 const countryNames = new Intl.DisplayNames(["en"], { type: "region" })
@@ -47,12 +50,14 @@ const validate = (values: Record<FieldName, string>): FieldErrors => {
 }
 
 export function SpecialSalsaClassLanding({
+  event = SPECIAL_SALSA_CLASS,
   remaining,
   cancelledAttemptId,
   initialNowMs = SPECIAL_SALSA_CLASS.promotion.deadline.getTime(),
   initialDialogOpen = false,
   bannerReservationRequest = null,
 }: {
+  event?: SalsaEvent
   remaining: number | null
   cancelledAttemptId?: string
   initialNowMs?: number
@@ -62,6 +67,11 @@ export function SpecialSalsaClassLanding({
   const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const isMusicalidad = "flyerSrc" in event
+  const admissionDeadlineMs = isMusicalidad ? event.startsAt.getTime() : null
+  const [attemptId, setAttemptId] = React.useState(
+    cancelledAttemptId && UUID_PATTERN.test(cancelledAttemptId) ? cancelledAttemptId : "",
+  )
   const [values, setValues] = React.useState<Record<FieldName, string>>({ name: "", phone: "", email: "" })
   const [selectedCountry, setSelectedCountry] = React.useState<SelectedCountry>("US")
   const [phoneDraft, setPhoneDraft] = React.useState("")
@@ -70,13 +80,10 @@ export function SpecialSalsaClassLanding({
   const [errors, setErrors] = React.useState<FieldErrors>({})
   const [outcome, setOutcome] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
-  const [soldOut, setSoldOut] = React.useState(remaining === 0)
+  const [soldOut, setSoldOut] = React.useState(remaining === 0 && !(isMusicalidad && attemptId))
   const [dialogOpen, setDialogOpen] = React.useState(Boolean(cancelledAttemptId) || initialDialogOpen)
   const [nowMs, setNowMs] = React.useState(initialNowMs)
   const [portalReady, setPortalReady] = React.useState(false)
-  const attemptIdRef = React.useRef(
-    cancelledAttemptId && UUID_PATTERN.test(cancelledAttemptId) ? cancelledAttemptId : "",
-  )
   const refs = {
     name: React.useRef<HTMLInputElement>(null),
     phone: React.useRef<HTMLInputElement>(null),
@@ -94,7 +101,20 @@ export function SpecialSalsaClassLanding({
   const shouldFocusSoldOutRef = React.useRef(false)
   const [videoPlaying, setVideoPlaying] = React.useState(false)
   const [videoMuted, setVideoMuted] = React.useState(true)
-  const pricing = resolveSpecialClassPricing(new Date(nowMs))
+  const amountCents = isMusicalidad ? event.amountCents : resolveSpecialClassPricing(new Date(nowMs)).amountCents
+  const closed = admissionDeadlineMs !== null && nowMs >= admissionDeadlineMs && !attemptId
+  const refundPolicy = isMusicalidad ? MUSICALIDAD_REFUND_POLICY : SPECIAL_SALSA_REFUND_POLICY
+  const startTime = formatSpecialClassTime(event.startsAt)
+  const timeLabel = isMusicalidad
+    ? `${startTime.replace(/ [AP]M$/, "")}–${formatSpecialClassTime(new Date(event.startsAt.getTime() + event.durationMinutes * 60_000))}`
+    : startTime
+  const dateLabel = isMusicalidad
+    ? `${formatSpecialClassDate(event.startsAt)} at ${timeLabel} New York time`
+    : "Sunday, August 30, 2026 at 4:00 PM"
+  const dateMonth = isMusicalidad
+    ? new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: event.timeZone }).format(event.startsAt).toUpperCase()
+    : "AUGUST 2026"
+  const dateDay = event.localDate.slice(-2)
   const phoneCountries = React.useMemo(() => getPhoneCountryCatalog().map(toPhoneCountryOption).sort(compareCountries), [])
   const selectedCountryOption = phoneCountries.find((entry) => entry.country === selectedCountry)!
   const filteredPhoneCountries = phoneCountries.filter(({ country, callingCode, name }) => {
@@ -138,7 +158,7 @@ export function SpecialSalsaClassLanding({
 
   React.useEffect(() => {
     const deadlineMs = SPECIAL_SALSA_CLASS.promotion.deadline.getTime()
-    if (initialNowMs >= deadlineMs) return
+    if (isMusicalidad || initialNowMs >= deadlineMs) return
     const syncClock = () => setNowMs(Math.min(Date.now(), deadlineMs))
     const intervalId = window.setInterval(syncClock, 1000)
     const deadlineId = window.setTimeout(syncClock, Math.max(0, deadlineMs - Date.now()))
@@ -146,7 +166,22 @@ export function SpecialSalsaClassLanding({
       window.clearInterval(intervalId)
       window.clearTimeout(deadlineId)
     }
-  }, [initialNowMs])
+  }, [initialNowMs, isMusicalidad])
+
+  React.useEffect(() => {
+    if (admissionDeadlineMs === null || initialNowMs >= admissionDeadlineMs) return
+    let timer: number
+    const syncCutoff = () => {
+      const delay = admissionDeadlineMs - Date.now()
+      if (delay <= 0) {
+        setNowMs(admissionDeadlineMs)
+        return
+      }
+      timer = window.setTimeout(syncCutoff, Math.min(delay, 2_147_483_647))
+    }
+    syncCutoff()
+    return () => window.clearTimeout(timer)
+  }, [admissionDeadlineMs, initialNowMs])
 
   React.useEffect(() => {
     setPortalReady(true)
@@ -256,7 +291,7 @@ export function SpecialSalsaClassLanding({
   }
 
   const openReservation = (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (soldOut) return
+    if (closed || soldOut) return
     dialogOpenerRef.current = event.currentTarget
     dialogOpenerKindRef.current = "landing"
     setDialogOpen(true)
@@ -292,9 +327,13 @@ export function SpecialSalsaClassLanding({
     setDialogOpen(false)
   }
 
-  const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (submitting || soldOut) return
+  const onSubmit = async (submitEvent: React.FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault()
+    if (submitting || soldOut || closed) return
+    if (admissionDeadlineMs !== null && Date.now() >= admissionDeadlineMs && !attemptId) {
+      setNowMs(admissionDeadlineMs)
+      return
+    }
     const nextErrors = validate(values)
     const firstInvalid = (["name", "phone", "email"] as FieldName[]).find((field) => nextErrors[field])
     if (firstInvalid) {
@@ -306,20 +345,25 @@ export function SpecialSalsaClassLanding({
 
     setSubmitting(true)
     setOutcome("")
-    if (!attemptIdRef.current) attemptIdRef.current = crypto.randomUUID()
     try {
+      const checkoutAttemptId = attemptId || crypto.randomUUID()
+      setAttemptId(checkoutAttemptId)
       const response = await fetch("/api/checkout/session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          checkoutKind: SPECIAL_SALSA_CLASS.checkoutKind,
-          attemptId: attemptIdRef.current,
+          checkoutKind: event.checkoutKind,
+          attemptId: checkoutAttemptId,
           ...values,
         }),
       })
       const result = await response.json().catch(() => null) as { code?: string; error?: string; url?: string } | null
       if (!response.ok || !result?.url) {
-        if (result?.code === "CHECKOUT_EXPIRED") attemptIdRef.current = ""
+        if (result?.code === "CHECKOUT_EXPIRED") setAttemptId("")
+        if (result?.code === "CHECKOUT_CLOSED" && admissionDeadlineMs !== null) {
+          setAttemptId("")
+          setNowMs(admissionDeadlineMs)
+        }
         if (result?.code === "SOLD_OUT") {
           shouldFocusSoldOutRef.current = true
           setSoldOut(true)
@@ -346,28 +390,39 @@ export function SpecialSalsaClassLanding({
           <div
             data-hero-panel
             data-hero-media
-            data-hero-video
+            data-hero-video={isMusicalidad ? undefined : "true"}
             className="relative h-[380px] min-h-0 overflow-hidden bg-black lg:h-auto lg:min-h-[540px]"
           >
             <div
-              data-hero-video-background
+              data-hero-video-background={isMusicalidad ? undefined : "true"}
               className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(225,29,72,0.2),_transparent_55%),linear-gradient(135deg,_#18181b,_#000)]"
               aria-hidden="true"
             />
-            <video
-              ref={videoRef}
-              data-hero-video-foreground
-              className="absolute inset-0 z-10 h-full w-full object-contain object-center"
-              muted
-              loop
-              playsInline
-              preload="metadata"
-              poster={SPECIAL_SALSA_CLASS.videoPosterSrc}
-              aria-label={`Promotional video for ${SPECIAL_SALSA_CLASS.displayTitle}`}
-            >
-              <source src={SPECIAL_SALSA_CLASS.videoSrc} type="video/mp4" />
-              Your browser does not support embedded video. All class details are listed below.
-            </video>
+            {isMusicalidad ? (
+              <Image
+                src={event.flyerSrc}
+                alt={`Event flyer for ${event.title}`}
+                fill
+                sizes="(max-width: 1023px) 100vw, 40vw"
+                unoptimized
+                className="object-contain"
+              />
+            ) : (
+              <video
+                ref={videoRef}
+                data-hero-video-foreground
+                className="absolute inset-0 z-10 h-full w-full object-contain object-center"
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                poster={event.videoPosterSrc}
+                aria-label={`Promotional video for ${event.displayTitle}`}
+              >
+                <source src={event.videoSrc} type="video/mp4" />
+                Your browser does not support embedded video. All class details are listed below.
+              </video>
+            )}
             <div data-hero-video-gradient className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1/4 bg-gradient-to-t from-black/65 via-black/25 to-transparent" aria-hidden="true" />
             <span className="pointer-events-none absolute left-4 top-4 z-20 rounded-full bg-[#E11D48] px-3 py-1.5 text-[11px] font-black uppercase tracking-[0.18em] text-white shadow-lg">
               SPECIAL EVENT
@@ -376,15 +431,15 @@ export function SpecialSalsaClassLanding({
               <div data-hero-video-metadata className="pointer-events-none flex items-center gap-4 text-xs font-bold text-white drop-shadow sm:text-sm">
                 <span className="inline-flex items-center gap-1.5">
                   <Clock3 className="h-4 w-4 text-[#FB7185]" aria-hidden="true" />
-                  <span aria-hidden="true">{SPECIAL_SALSA_CLASS.durationMinutes} min</span>
-                  <span className="sr-only">{SPECIAL_SALSA_CLASS.durationMinutes} minutes</span>
+                  <span aria-hidden="true">{event.durationMinutes} min</span>
+                  <span className="sr-only">{event.durationMinutes} minutes</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <Users className="h-4 w-4 text-[#FB7185]" aria-hidden="true" />
-                  {SPECIAL_SALSA_CLASS.capacity} spots
+                  {event.capacity} spots
                 </span>
               </div>
-              <div data-hero-video-controls className="flex shrink-0 items-center gap-2">
+              {!isMusicalidad && <div data-hero-video-controls className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   data-hero-video-toggle
@@ -405,7 +460,7 @@ export function SpecialSalsaClassLanding({
                 >
                   {videoMuted ? <VolumeX className="h-5 w-5" aria-hidden="true" /> : <Volume2 className="h-5 w-5" aria-hidden="true" />}
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
           <div
@@ -414,9 +469,9 @@ export function SpecialSalsaClassLanding({
             className="flex flex-col justify-center border-t border-[#3f3f46] p-5 sm:p-7 lg:border-l lg:border-t-0 lg:p-8 xl:p-10"
           >
             <p className="text-xs font-black uppercase tracking-[0.24em] text-[#E11D48]">SALSA CLASS</p>
-            <h1 className="mt-3 text-3xl font-black leading-[1.05] tracking-tight sm:text-4xl xl:text-5xl">{SPECIAL_SALSA_CLASS.displayTitle}</h1>
+            <h1 className="mt-3 text-3xl font-black leading-[1.05] tracking-tight sm:text-4xl xl:text-5xl">{event.displayTitle}</h1>
             <p className="mt-4 max-w-xl text-sm leading-6 text-slate-300 sm:text-base">
-              Join a focused special salsa caleña class in Jersey City.
+              {isMusicalidad ? `Join ${event.title} in Jersey City. Open to all levels.` : "Join a focused special salsa caleña class in Jersey City."}
             </p>
             <div
               data-event-facts-row
@@ -425,16 +480,17 @@ export function SpecialSalsaClassLanding({
             >
               <div data-event-fact data-date-card className="flex h-[216px] min-w-0 flex-col overflow-hidden rounded-lg border border-white/15 bg-white/[0.04] p-2">
                 <div data-date-representation className="flex min-h-0 flex-1 flex-col items-center justify-center text-center">
-                  <p data-date-month aria-hidden="true" className="text-[13px] font-black uppercase leading-4 tracking-[0.16em] text-[#FB7185]">AUGUST 2026</p>
-                  <p data-date-day aria-hidden="true" className="mt-1 text-[84px] font-black leading-[0.82] tracking-[-0.07em] text-[#F8FAFC]">30</p>
+                  <p data-date-month aria-hidden="true" className="text-[13px] font-black uppercase leading-4 tracking-[0.16em] text-[#FB7185]">{dateMonth}</p>
+                  <p data-date-day aria-hidden="true" className="mt-1 text-[84px] font-black leading-[0.82] tracking-[-0.07em] text-[#F8FAFC]">{dateDay}</p>
                   <time
-                    dateTime="2026-08-30T16:00:00-04:00"
-                    aria-label="Sunday, August 30, 2026 at 4:00 PM"
+                    dateTime={isMusicalidad ? event.startsAt.toISOString() : "2026-08-30T16:00:00-04:00"}
+                    aria-label={dateLabel}
                     data-date-supporting-line
                     className="mt-3 flex flex-col items-center justify-center gap-0.5 whitespace-nowrap text-[13px] font-black uppercase leading-4"
                   >
                     <span data-date-weekday className="tracking-[0.16em] text-[#FB7185]">SUNDAY AT</span>
-                    <span data-event-time className="tracking-[0.08em] text-[#F8FAFC]">{formatSpecialClassTime(SPECIAL_SALSA_CLASS.startsAt)}</span>
+                    <span data-event-time className="tracking-[0.08em] text-[#F8FAFC]">{timeLabel}</span>
+                    {isMusicalidad && <span className="normal-case text-slate-300">New York time</span>}
                   </time>
                 </div>
               </div>
@@ -448,7 +504,7 @@ export function SpecialSalsaClassLanding({
                   href="https://maps.apple.com/?q=54%20Coles%20St%2C%20Jersey%20City%2C%20NJ%2007302"
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label="Open 54 Coles St, Jersey City in Apple Maps (opens in a new tab)"
+                  aria-label={`Open ${event.address} in Apple Maps (opens in a new tab)`}
                   className="flex min-h-0 flex-1 cursor-pointer flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FB7185]"
                 >
                   <span data-map-image className="relative min-h-0 flex-1 overflow-hidden bg-[#dfe6e9]">
@@ -461,8 +517,8 @@ export function SpecialSalsaClassLanding({
                       className="object-cover brightness-[0.82] transition-opacity duration-200 group-hover:opacity-95"
                     />
                   </span>
-                  <address data-map-caption className="flex h-9 shrink-0 items-center justify-center whitespace-nowrap bg-[#17171b] px-1 text-center text-[13px] font-bold leading-none tracking-[-0.075em] text-white not-italic">
-                    <span className="min-w-0 whitespace-nowrap">{SPECIAL_SALSA_CLASS.address}</span>
+                  <address data-map-caption className={`flex h-9 shrink-0 items-center justify-center${isMusicalidad ? "" : " whitespace-nowrap"} bg-[#17171b] px-1 text-center text-[13px] font-bold leading-none tracking-[-0.075em] text-white not-italic`}>
+                    <span className={isMusicalidad ? "min-w-0" : "min-w-0 whitespace-nowrap"}>{event.address}</span>
                   </address>
                 </a>
                 <p data-map-attribution className="flex min-h-5 shrink-0 items-center justify-center bg-[#17171b] px-1 text-center text-[8px] leading-3 text-slate-500 sm:text-[9px]">
@@ -476,7 +532,7 @@ export function SpecialSalsaClassLanding({
               className="mt-5 flex w-full flex-nowrap items-center justify-between gap-3"
             >
               <p data-hero-price className="shrink-0 text-4xl font-black tracking-tight text-white">
-                ${pricing.amountCents / 100}
+                ${amountCents / 100}
               </p>
               <button
                 ref={reserveButtonRef}
@@ -485,17 +541,17 @@ export function SpecialSalsaClassLanding({
                 aria-controls="special-reservation-dialog"
                 aria-haspopup="dialog"
                 aria-expanded={dialogOpen}
-                disabled={soldOut}
+                disabled={closed || soldOut}
                 onClick={openReservation}
                 className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#E11D48] px-3 py-2.5 text-[15px] font-extrabold text-white outline-none transition-colors duration-200 hover:bg-[#BE123C] focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:bg-slate-600 sm:px-5 sm:text-base"
               >
-                {soldOut ? "Sold out" : "Reserve here"}
+                {closed ? "Presale closed" : soldOut ? "Sold out" : "Reserve here"}
               </button>
             </div>
             <p className="mt-4 text-xs font-semibold text-slate-300 sm:text-sm">
-              {remaining === null ? "Limited to 40 guests." : `${remaining} of 40 spots remaining.`}
+              {remaining === null ? `Limited to ${event.capacity} guests.` : `${remaining} of ${event.capacity} spots remaining.`}
             </p>
-            <p className="mt-3 text-xs leading-5 text-slate-400">{SPECIAL_SALSA_REFUND_POLICY}</p>
+            <p className="mt-3 text-xs leading-5 text-slate-400">{refundPolicy}</p>
           </div>
         </article>
       </section>
@@ -508,7 +564,10 @@ export function SpecialSalsaClassLanding({
           outcome={outcome}
           submitting={submitting}
           soldOut={soldOut}
-          amountCents={pricing.amountCents}
+          closed={closed}
+          amountCents={amountCents}
+          capacity={event.capacity}
+          refundPolicy={refundPolicy}
           refs={refs}
           outcomeRef={outcomeRef}
           soldOutRef={soldOutRef}
@@ -539,7 +598,10 @@ function ReservationDialog({
   outcome,
   submitting,
   soldOut,
+  closed,
   amountCents,
+  capacity,
+  refundPolicy,
   refs,
   outcomeRef,
   soldOutRef,
@@ -563,7 +625,10 @@ function ReservationDialog({
   outcome: string
   submitting: boolean
   soldOut: boolean
+  closed: boolean
   amountCents: number
+  capacity: number
+  refundPolicy: string
   refs: FieldRefs
   outcomeRef: React.RefObject<HTMLDivElement | null>
   soldOutRef: React.RefObject<HTMLDivElement | null>
@@ -594,13 +659,13 @@ function ReservationDialog({
 
   React.useEffect(() => {
     queueMicrotask(() => {
-      if (cancelledAttemptId) {
+      if (closed || cancelledAttemptId) {
         outcomeRef.current?.focus()
         return
       }
       refs.name.current?.focus({ preventScroll: true })
     })
-  }, [cancelledAttemptId, outcomeRef, refs.name])
+  }, [cancelledAttemptId, closed, outcomeRef, refs.name])
 
   React.useEffect(() => {
     if (countryPickerWasOpen.current && !countryPickerOpen) countryTriggerRef.current?.focus()
@@ -665,7 +730,8 @@ function ReservationDialog({
           <div>
             <h2 id="special-reservation-title" className="text-xl font-extrabold sm:text-2xl">Reserve your spot</h2>
             <p id="special-reservation-description" className="mt-1 text-sm leading-5 text-slate-300">
-              {remaining === null ? "Limited to 40 spots. Enter your contact details to continue." : `${remaining} of 40 spots remaining. Enter your contact details to continue.`}
+              {remaining === null ? `Limited to ${capacity} spots.` : `${remaining} of ${capacity} spots remaining.`}
+              {!closed && " Enter your contact details to continue."}
             </p>
           </div>
           <button
@@ -682,15 +748,21 @@ function ReservationDialog({
 
         <div data-reservation-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] scroll-pb-24 sm:px-6">
           {cancelledAttemptId && (
-            <div ref={outcomeRef} tabIndex={-1} role="status" className="mb-5 rounded-lg border border-amber-500 bg-amber-950 p-4 text-sm font-medium text-amber-50 outline-none focus-visible:ring-2 focus-visible:ring-amber-300">
-              Payment was not completed. Your reservation is not confirmed, and you may try again.
+            <div ref={closed ? undefined : outcomeRef} tabIndex={-1} role="status" className="mb-5 rounded-lg border border-amber-500 bg-amber-950 p-4 text-sm font-medium text-amber-50 outline-none focus-visible:ring-2 focus-visible:ring-amber-300">
+              {closed
+                ? "Payment was not completed. Your reservation is not confirmed."
+                : "Payment was not completed. Your reservation is not confirmed, and you may try again."}
             </div>
           )}
 
-          {soldOut ? (
+          {closed ? (
+            <div ref={outcomeRef} tabIndex={-1} role="status" className="rounded-lg border border-white/20 p-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[#FB7185]">
+              {PRESALE_CLOSED}
+            </div>
+          ) : soldOut ? (
             <div ref={soldOutRef} data-sold-out tabIndex={-1} className="rounded-xl border-2 border-[var(--brand,#b61616)] p-5 outline-none focus-visible:ring-4 focus-visible:ring-[var(--brand,#b61616)]/30" role="status">
               <h3 className="text-xl font-bold">Sold out</h3>
-              <p className="mt-2">All 40 spots are currently paid or held.</p>
+              <p className="mt-2">All {capacity} spots are currently paid or held.</p>
               <button type="button" disabled className="mt-4 min-h-11 w-full cursor-not-allowed rounded-lg bg-neutral-400 px-4 py-3 font-bold text-white">Sold out</button>
             </div>
           ) : (
@@ -777,7 +849,7 @@ function ReservationDialog({
             </form>
           )}
 
-          <p className="mt-5 text-xs leading-5 text-slate-300">{SPECIAL_SALSA_REFUND_POLICY}</p>
+          <p className="mt-5 text-xs leading-5 text-slate-300">{refundPolicy}</p>
         </div>
       </div>
     </div>
