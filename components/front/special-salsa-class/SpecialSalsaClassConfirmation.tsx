@@ -8,6 +8,7 @@ import {
   formatSpecialClassDateTime,
 } from "@/lib/special-salsa-class/config"
 import { createSpecialSalsaCalendarFile } from "@/lib/special-salsa-class/calendar"
+import { MUSICALIDAD_REFUND_POLICY, SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
 
 const content = {
   confirmed: {
@@ -32,11 +33,18 @@ const content = {
   },
 } satisfies Record<SpecialClassConfirmationState, { title: string; message: string; Icon: typeof CheckCircle2 }>
 
-export function SpecialSalsaClassConfirmation({ state }: { state: SpecialClassConfirmationState }) {
+export function SpecialSalsaClassConfirmation({
+  state,
+  event = SPECIAL_SALSA_CLASS,
+}: {
+  state: SpecialClassConfirmationState
+  event?: SalsaEvent
+}) {
   const outcome = content[state]
   const Icon = outcome.Icon
+  const isMusicalidad = event.key === SALSA_MUSICALIDAD.key
   const calendarDownloadHref = state === "confirmed"
-    ? `data:text/calendar;charset=utf-8,${encodeURIComponent(createSpecialSalsaCalendarFile())}`
+    ? `data:text/calendar;charset=utf-8,${encodeURIComponent(createSpecialSalsaCalendarFile(event))}`
     : null
   return (
     <div className="bg-[#fffaf5] px-4 py-12 text-[#211713] dark:bg-[#160f0d] dark:text-[#fff8f2] sm:px-6 lg:px-8">
@@ -48,22 +56,22 @@ export function SpecialSalsaClassConfirmation({ state }: { state: SpecialClassCo
         </div>
 
         <section className="mt-8 rounded-xl bg-[#f8eee7] p-5 dark:bg-white/5" aria-labelledby="class-details">
-          <h2 id="class-details" className="text-lg font-bold">{SPECIAL_SALSA_CLASS.displayTitle}</h2>
-          <p className="mt-2">{formatSpecialClassDateTime(SPECIAL_SALSA_CLASS.startsAt)}</p>
-          <p>{SPECIAL_SALSA_CLASS.durationMinutes} minutes · {SPECIAL_SALSA_CLASS.address}</p>
+          <h2 id="class-details" className="text-lg font-bold">{event.displayTitle}</h2>
+          <p className="mt-2">{formatSpecialClassDateTime(event.startsAt)}</p>
+          <p>{event.durationMinutes} minutes · {event.address}</p>
         </section>
 
-        <p className="mt-6 text-sm leading-6">{SPECIAL_SALSA_REFUND_POLICY}</p>
+        <p className="mt-6 text-sm leading-6">{isMusicalidad ? MUSICALIDAD_REFUND_POLICY : SPECIAL_SALSA_REFUND_POLICY}</p>
         {calendarDownloadHref ? (
           <a
             href={calendarDownloadHref}
-            download="salsa-de-cali.ics"
+            download={isMusicalidad ? "salsa-musicalidad.ics" : "salsa-de-cali.ics"}
             className="mt-6 inline-flex min-h-11 items-center rounded-lg border border-[var(--brand,#b61616)] px-5 py-3 font-bold text-[var(--brand,#b61616)] outline-none transition-colors hover:bg-[var(--brand,#b61616)] hover:text-white focus-visible:ring-4 focus-visible:ring-[var(--brand,#b61616)]/35"
           >
             Add to calendar
           </a>
         ) : null}
-        <Link href="/special-salsa-class" className="mt-8 inline-flex min-h-11 items-center rounded-lg bg-[var(--brand,#b61616)] px-5 py-3 font-bold text-white outline-none transition-colors hover:bg-[#8f1010] focus-visible:ring-4 focus-visible:ring-[var(--brand,#b61616)]/35">
+        <Link href={isMusicalidad ? event.path : "/special-salsa-class"} className="mt-8 inline-flex min-h-11 items-center rounded-lg bg-[var(--brand,#b61616)] px-5 py-3 font-bold text-white outline-none transition-colors hover:bg-[#8f1010] focus-visible:ring-4 focus-visible:ring-[var(--brand,#b61616)]/35">
           Return to class details
         </Link>
       </section>
