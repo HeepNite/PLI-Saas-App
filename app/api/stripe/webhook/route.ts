@@ -36,7 +36,8 @@ import {
   touchStripeWebhookEventHeartbeat,
 } from "@/lib/stripe/webhook-event-store"
 import { SPECIAL_SALSA_CLASS, isSpecialClassPriceCents } from "@/lib/special-salsa-class/config"
-import { recordMusicalidadRefund } from "@/lib/checkout/special-class-refund"
+import { SALSA_MUSICALIDAD } from "@/lib/special-salsa-class/musicalidad"
+import { recordMusicalidadRefund, releaseBookingIfRefunded } from "@/lib/checkout/special-class-refund"
 import { awardHeritagePinFromPaidPurchase } from "@/lib/campaigns/heritage-pin-entitlement"
 import {
   approvedInternalPurchase,
@@ -79,39 +80,65 @@ const packagePurchaseEventKey = (packagePurchaseId: string) => `package-purchase
 const resolveTrustedSpecialMetadata = (
   meta: StripeMetadata,
   amount: number,
-  currency: string,
-  lockedPurchase?: { amount: number; currency: string; metadata: unknown } | null,
+  signedCurrency: string | null | undefined,
+  lockedPurchase?: Pick<Purchase, "amount" | "currency" | "metadata" | "courseSlug" | "courseTitle" | "serviceId"> | null,
 ): StripeMetadata => {
-  if (!meta.specialEventKey) return meta
-  if (meta.specialEventKey !== SPECIAL_SALSA_CLASS.key) {
-    throw new Error("Unrecognized special event marker")
+  const rawLockedMetadata = lockedPurchase?.metadata
+  const lockedMetadata = rawLockedMetadata && typeof rawLockedMetadata === "object" && !Array.isArray(rawLockedMetadata)
+    ? rawLockedMetadata
+    : null
+  if (!meta.specialEventKey) {
+    if (lockedMetadata?.specialEventKey === SALSA_MUSICALIDAD.key ||
+        meta.courseSlug === SALSA_MUSICALIDAD.courseSlug || meta.serviceId === SALSA_MUSICALIDAD.checkoutKind) {
+      throw new Error("Missing special event marker")
+    }
+    return meta
   }
-  if (!isSpecialClassPriceCents(amount) || currency.toLowerCase() !== SPECIAL_SALSA_CLASS.currency) {
+  const event = meta.specialEventKey === SALSA_MUSICALIDAD.key ? SALSA_MUSICALIDAD
+    : meta.specialEventKey === SPECIAL_SALSA_CLASS.key ? SPECIAL_SALSA_CLASS
+      : null
+  if (!event) throw new Error("Unrecognized special event marker")
+
+  const isMusicalidad = event.checkoutKind === SALSA_MUSICALIDAD.checkoutKind
+  const currency = signedCurrency?.toLowerCase() || (isMusicalidad ? "" : "usd")
+  const validAmount = isMusicalidad ? amount === event.amountCents : isSpecialClassPriceCents(amount)
+  if (!validAmount || currency !== event.currency) {
     throw new Error("Special event payment contract mismatch")
   }
   const metadataAmount = parseIntSafe(meta.lockedAmountCents)
-  if (metadataAmount !== undefined && metadataAmount !== amount) {
+  if (isMusicalidad ? meta.lockedAmountCents !== String(amount) : metadataAmount !== undefined && metadataAmount !== amount) {
     throw new Error("Special event metadata amount mismatch")
   }
-  const lockedMetadata = lockedPurchase?.metadata
   if (lockedPurchase && (
     lockedPurchase.amount !== amount ||
-    lockedPurchase.currency.toLowerCase() !== currency.toLowerCase() ||
+    lockedPurchase.currency.toLowerCase() !== currency ||
     !lockedMetadata ||
-    typeof lockedMetadata !== "object" ||
-    Array.isArray(lockedMetadata) ||
     !Object.hasOwn(lockedMetadata, "specialEventKey") ||
-    (lockedMetadata as Record<string, unknown>).specialEventKey !== SPECIAL_SALSA_CLASS.key
+    lockedMetadata.specialEventKey !== event.key ||
+    (isMusicalidad && (
+      lockedPurchase.courseSlug !== event.courseSlug || lockedPurchase.courseTitle !== event.title ||
+      lockedPurchase.serviceId !== event.checkoutKind || lockedMetadata.lockedAmountCents !== String(amount) ||
+      !meta.attemptId || lockedMetadata.attemptId !== meta.attemptId
+    ))
   )) {
     throw new Error("Special event locked Purchase mismatch")
   }
+  // PaymentIntent metadata only carries the payment binding. The Checkout
+  // Session additionally carries the event facts, all set by Checkout creation.
+  if (isMusicalidad && lockedPurchase && (
+    meta.courseSlug !== event.courseSlug || meta.courseTitle !== event.title ||
+    meta.serviceId !== event.checkoutKind || meta.date !== event.localDate || meta.time !== event.localTime ||
+    meta.packageId || meta.consecutiveLinkedCourseSlug || isTerminalFlow(meta)
+  )) {
+    throw new Error("Special event Checkout Session metadata mismatch")
+  }
   return {
     ...meta,
-    courseSlug: SPECIAL_SALSA_CLASS.courseSlug,
-    courseTitle: SPECIAL_SALSA_CLASS.title,
-    date: SPECIAL_SALSA_CLASS.localDate,
-    time: SPECIAL_SALSA_CLASS.localTime,
-    serviceId: SPECIAL_SALSA_CLASS.checkoutKind,
+    courseSlug: event.courseSlug,
+    courseTitle: event.title,
+    date: event.localDate,
+    time: event.localTime,
+    serviceId: event.checkoutKind,
     participants: "1",
   }
 }
@@ -325,7 +352,7 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
       resolveKioskPurchaseSource((mergedMetadata as Record<string, unknown>)?.flowContext as string | undefined)
   }
 
-  const purchase = await prisma.purchase.upsert({
+  const purchaseWrite = {
     where: upsertWhere as Parameters<typeof prisma.purchase.upsert>[0]["where"],
     update: {
       ...upsertCreateIds,
@@ -365,7 +392,24 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
         ...(split.hasConsecutiveSplit ? { hasConsecutiveLinkedPurchase: true } : {}),
       } as Prisma.InputJsonValue,
     },
-  })
+  }
+  const musicalidadSessionId = meta.specialEventKey === SALSA_MUSICALIDAD.key ? upsertCreateIds.stripeCheckoutSessionId : null
+  // Stripe can deliver a January refund before this paid event. The guarded update locks the row,
+  // so a concurrent refund is either seen here or recorded after the payment, never overwritten.
+  const purchase = musicalidadSessionId
+    ? await prisma.$transaction(async (tx) => {
+        const { count } = await tx.purchase.updateMany({
+          where: { stripeCheckoutSessionId: musicalidadSessionId, status: { not: PURCHASE_STATUS.REFUNDED } },
+          data: { status },
+        })
+        return count ? tx.purchase.upsert(purchaseWrite) : null
+      })
+    : await prisma.purchase.upsert(purchaseWrite)
+  if (!purchase) {
+    // A retry can land here after an earlier attempt already booked the class.
+    if (musicalidadSessionId) await releaseBookingIfRefunded(musicalidadSessionId)
+    return
+  }
   await touchStripeWebhookEventHeartbeat(eventId)
 
   if (status === "paid") {
@@ -479,6 +523,8 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
       }),
       source,
     })
+    // A refund recorded while the class was being booked could not see that booking.
+    if (musicalidadSessionId) await releaseBookingIfRefunded(musicalidadSessionId)
     await touchStripeWebhookEventHeartbeat(eventId)
 
     if (split.hasConsecutiveSplit && consecutivePurchase?.id) {
@@ -557,16 +603,17 @@ async function handleCheckoutSession(session: Stripe.Checkout.Session, eventId: 
   const amount = session.amount_total ?? 0
   const currency = session.currency || "usd"
   const rawMeta = pickStripeMetadata(session.metadata)
-  const specialPurchase = rawMeta.specialEventKey
-    ? await prisma.purchase.findUnique({
-        where: { stripeCheckoutSessionId: session.id },
-        select: { metadata: true, amount: true, currency: true },
-      })
-    : null
-  if (rawMeta.specialEventKey && !specialPurchase) {
+  const checkoutPurchaseQuery = {
+    where: { stripeCheckoutSessionId: session.id },
+    select: { id: true, metadata: true, amount: true, currency: true, courseSlug: true, courseTitle: true, serviceId: true },
+  }
+  let existingPurchase = await prisma.purchase.findUnique(checkoutPurchaseQuery)
+  if (rawMeta.specialEventKey && !existingPurchase) {
     throw new Error("Special event locked Purchase missing")
   }
-  const meta = resolveTrustedSpecialMetadata(rawMeta, amount, currency, specialPurchase)
+  const meta = resolveTrustedSpecialMetadata(rawMeta, amount, session.currency, existingPurchase)
+  if (meta.specialEventKey === SALSA_MUSICALIDAD.key && session.payment_status !== "paid") return
+
   const clerkId = meta.userId && meta.userId !== "guest" ? meta.userId : undefined
   const email = meta.email || session.customer_details?.email || session.customer_email || undefined
   const purchaseName = meta.name || session.customer_details?.name || undefined
@@ -609,15 +656,11 @@ async function handleCheckoutSession(session: Stripe.Checkout.Session, eventId: 
         where: { id: existingByIntent.id },
         data: { stripeCheckoutSessionId: session.id },
       })
+      if (!existingPurchase) existingPurchase = await prisma.purchase.findUnique(checkoutPurchaseQuery)
     }
   }
 
-  // Fetch existing metadata to avoid clobbering stripeFailure on success
-  const existingPurchase = specialPurchase || await prisma.purchase.findUnique({
-    where: { stripeCheckoutSessionId: session.id },
-    select: { id: true, metadata: true },
-  })
-  if (existingPurchase && "id" in existingPurchase && isVerifyCollectedAtDesk(existingPurchase.metadata)) {
+  if (existingPurchase && !meta.specialEventKey && isVerifyCollectedAtDesk(existingPurchase.metadata)) {
     return recordCollectedAtDeskManualResolution(eventId, existingPurchase.id)
   }
 
@@ -659,7 +702,7 @@ async function handlePaymentIntent(intent: Stripe.PaymentIntent, eventId: string
   const currency = intent.currency || "usd"
   const meta = pickStripeMetadata(intent.metadata)
   if (meta.specialEventKey) {
-    resolveTrustedSpecialMetadata(meta, amount, currency)
+    resolveTrustedSpecialMetadata(meta, amount, intent.currency)
     return
   }
   const clerkId = meta.userId && meta.userId !== "guest" ? meta.userId : undefined
