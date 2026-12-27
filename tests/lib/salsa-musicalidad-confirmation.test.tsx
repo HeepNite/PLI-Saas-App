@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import SalsaMusicalidadConfirmationPage from "@/app/salsa-musicalidad/confirmation/page"
 import { SpecialSalsaClassConfirmation } from "@/components/front/special-salsa-class/SpecialSalsaClassConfirmation"
 import { resolveSpecialClassConfirmation } from "@/lib/checkout/special-class-confirmation"
+import { PURCHASE_STATUS } from "@/lib/payment-constants"
 import { SALSA_MUSICALIDAD } from "@/lib/special-salsa-class/musicalidad"
 
 const { mockRetrieve, mockFindPurchase, mockPurchaseWrite } = vi.hoisted(() => ({
@@ -101,6 +102,23 @@ describe("Salsa & Musicalidad public confirmation", () => {
     mockFindPurchase.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...januaryPurchase, status: "pending" })
     await expect(resolveSpecialClassConfirmation(januarySession.id, SALSA_MUSICALIDAD)).resolves.toEqual({ state: "finalizing" })
     await expect(resolveSpecialClassConfirmation(januarySession.id, SALSA_MUSICALIDAD)).resolves.toEqual({ state: "finalizing" })
+  })
+
+  it("renders the neutral January return page after a persisted refund despite a paid Checkout Session", async () => {
+    mockFindPurchase.mockResolvedValue({ ...januaryPurchase, status: PURCHASE_STATUS.REFUNDED })
+    const page = await SalsaMusicalidadConfirmationPage({
+      searchParams: Promise.resolve({ session_id: januarySession.id }),
+    })
+    const html = renderToStaticMarkup(page)
+
+    expect(html).toContain("Unable to confirm this reservation")
+    expect(html).toContain("We could not confirm a paid reservation from this link.")
+    expect(html).toMatch(/<a\b[^>]*\bhref="\/salsa-musicalidad"[^>]*>Return to class details<\/a>/)
+    expect(html).not.toContain("Payment received")
+    expect(html).not.toContain("We are finalizing your reservation")
+    expect(html).not.toContain("Reservation confirmed")
+    expect(html).not.toContain("Add to calendar")
+    expect(html).not.toContain("data:text/calendar")
   })
 
   it("does not confirm an open, unpaid January session", async () => {

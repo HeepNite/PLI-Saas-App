@@ -1,4 +1,5 @@
 import Stripe from "stripe"
+import { PURCHASE_STATUS } from "@/lib/payment-constants"
 import { prisma } from "@/lib/prisma"
 import { SUCCESSFUL_PURCHASE_STATUSES } from "@/lib/purchase-status"
 import { SPECIAL_SALSA_CLASS } from "@/lib/special-salsa-class/config"
@@ -48,6 +49,8 @@ export async function resolveSpecialClassConfirmation(
       purchase.courseSlug !== event.courseSlug || purchase.serviceId !== event.checkoutKind ||
       purchase.amount !== event.amountCents || purchase.currency !== event.currency
     )) return { state: "unavailable" }
+
+    if (isMusicalidad && purchase?.status === PURCHASE_STATUS.REFUNDED) return { state: "unavailable" }
 
     return purchase && SUCCESSFUL_PURCHASE_STATUSES.includes(purchase.status)
       ? { state: "confirmed" }
