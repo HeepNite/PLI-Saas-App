@@ -66,14 +66,19 @@ afterEach(async () => {
 })
 
 describe("Salsa & Musicalidad public presale", () => {
-  it("uses the special layout, January availability and flyer without August media or pricing", async () => {
+  it("uses the special layout, January availability, video and flyer without August media or pricing", async () => {
     await mountRoute()
 
     expect(getAvailability).toHaveBeenCalledExactlyOnceWith(beforeKickoff, SALSA_MUSICALIDAD)
     expect(container.querySelector("header")?.dataset.variant).toBe("special-event")
     expect(container.querySelector("h1")?.textContent).toBe("Salsa & Musicalidad")
-    expect(container.querySelector('img[src="/images/salsa-musicalidad-nikolas-heredia.jpg"]')).not.toBeNull()
-    expect(container.querySelector("video, [data-promotion-banner]")).toBeNull()
+    const video = container.querySelector("video")
+    expect(video?.getAttribute("poster")).toBe("/images/salsa-musicalidad-nikolas-heredia.jpg")
+    expect(video?.getAttribute("aria-label")).toBe("Promotional video for Salsa & Musicalidad")
+    expect([...container.querySelectorAll("video source")].map((source) => source.getAttribute("src"))).toEqual(["/Videos/salsa-musicalidad.mp4"])
+    expect(container.querySelector("[data-hero-video-toggle]")).not.toBeNull()
+    expect(container.querySelector("[data-hero-video-sound-toggle]")).not.toBeNull()
+    expect(container.querySelector("[data-promotion-banner]")).toBeNull()
     expect(container.textContent).not.toMatch(/August|Salsa de Cali|save 20%|notif_announcement/)
     expect(container.querySelector("time")?.getAttribute("aria-label")).toBe("Sunday, January 10, 2027 at 4:00–5:30 PM New York time")
     expect(container.querySelector("address")?.textContent).toBe("54 Coles St, Jersey City, NJ 07302")

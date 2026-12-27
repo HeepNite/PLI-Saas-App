@@ -6,7 +6,7 @@ import {
 } from "@/lib/special-salsa-class/musicalidad"
 
 describe("Salsa & Musicalidad config", () => {
-  it("publishes a distinct January identity and flyer without August media or promotion", () => {
+  it("publishes a distinct January identity, video and flyer without August media or promotion", () => {
     expect(SALSA_MUSICALIDAD).toMatchObject({
       key: "salsa-musicalidad-2027-01-10",
       checkoutKind: "salsa-musicalidad",
@@ -14,11 +14,10 @@ describe("Salsa & Musicalidad config", () => {
       path: "/salsa-musicalidad",
       displayTitle: "Salsa & Musicalidad",
       title: expect.stringContaining("Nikolas Heredia"),
-      flyerSrc: "/images/salsa-musicalidad-nikolas-heredia.jpg",
+      videoSrc: "/Videos/salsa-musicalidad.mp4",
+      videoPosterSrc: "/images/salsa-musicalidad-nikolas-heredia.jpg",
     })
     expect(SALSA_MUSICALIDAD).not.toHaveProperty("promotion")
-    expect(SALSA_MUSICALIDAD).not.toHaveProperty("videoSrc")
-    expect(SALSA_MUSICALIDAD).not.toHaveProperty("videoPosterSrc")
   })
 
   it("fixes the New York event time, venue, price, capacity and full hold duration", () => {

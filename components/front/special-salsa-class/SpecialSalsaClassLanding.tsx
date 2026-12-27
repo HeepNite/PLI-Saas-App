@@ -12,7 +12,7 @@ import {
   formatSpecialClassTime,
   resolveSpecialClassPricing,
 } from "@/lib/special-salsa-class/config"
-import { MUSICALIDAD_REFUND_POLICY, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
+import { MUSICALIDAD_REFUND_POLICY, SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
 import { formatNationalDraft, getPhoneCountryCatalog, isNationalPhoneDraft, parseCanonicalPhone, parseNationalPhone } from "@/lib/phone"
 
 type FieldName = "name" | "phone" | "email"
@@ -67,7 +67,7 @@ export function SpecialSalsaClassLanding({
   const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const isMusicalidad = "flyerSrc" in event
+  const isMusicalidad = event.checkoutKind === SALSA_MUSICALIDAD.checkoutKind
   const admissionDeadlineMs = isMusicalidad ? event.startsAt.getTime() : null
   const [attemptId, setAttemptId] = React.useState(
     cancelledAttemptId && UUID_PATTERN.test(cancelledAttemptId) ? cancelledAttemptId : "",
@@ -390,39 +390,28 @@ export function SpecialSalsaClassLanding({
           <div
             data-hero-panel
             data-hero-media
-            data-hero-video={isMusicalidad ? undefined : "true"}
+            data-hero-video="true"
             className="relative h-[380px] min-h-0 overflow-hidden bg-black lg:h-auto lg:min-h-[540px]"
           >
             <div
-              data-hero-video-background={isMusicalidad ? undefined : "true"}
+              data-hero-video-background="true"
               className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(225,29,72,0.2),_transparent_55%),linear-gradient(135deg,_#18181b,_#000)]"
               aria-hidden="true"
             />
-            {isMusicalidad ? (
-              <Image
-                src={event.flyerSrc}
-                alt={`Event flyer for ${event.title}`}
-                fill
-                sizes="(max-width: 1023px) 100vw, 40vw"
-                unoptimized
-                className="object-contain"
-              />
-            ) : (
-              <video
-                ref={videoRef}
-                data-hero-video-foreground
-                className="absolute inset-0 z-10 h-full w-full object-contain object-center"
-                muted
-                loop
-                playsInline
-                preload="metadata"
-                poster={event.videoPosterSrc}
-                aria-label={`Promotional video for ${event.displayTitle}`}
-              >
-                <source src={event.videoSrc} type="video/mp4" />
-                Your browser does not support embedded video. All class details are listed below.
-              </video>
-            )}
+            <video
+              ref={videoRef}
+              data-hero-video-foreground
+              className="absolute inset-0 z-10 h-full w-full object-contain object-center"
+              muted
+              loop
+              playsInline
+              preload="metadata"
+              poster={event.videoPosterSrc}
+              aria-label={`Promotional video for ${event.displayTitle}`}
+            >
+              <source src={event.videoSrc} type="video/mp4" />
+              Your browser does not support embedded video. All class details are listed below.
+            </video>
             <div data-hero-video-gradient className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1/4 bg-gradient-to-t from-black/65 via-black/25 to-transparent" aria-hidden="true" />
             <span className="pointer-events-none absolute left-4 top-4 z-20 rounded-full bg-[#E11D48] px-3 py-1.5 text-[11px] font-black uppercase tracking-[0.18em] text-white shadow-lg">
               SPECIAL EVENT
@@ -439,7 +428,7 @@ export function SpecialSalsaClassLanding({
                   {event.capacity} spots
                 </span>
               </div>
-              {!isMusicalidad && <div data-hero-video-controls className="flex shrink-0 items-center gap-2">
+              <div data-hero-video-controls className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   data-hero-video-toggle
@@ -460,7 +449,7 @@ export function SpecialSalsaClassLanding({
                 >
                   {videoMuted ? <VolumeX className="h-5 w-5" aria-hidden="true" /> : <Volume2 className="h-5 w-5" aria-hidden="true" />}
                 </button>
-              </div>}
+              </div>
             </div>
           </div>
           <div
