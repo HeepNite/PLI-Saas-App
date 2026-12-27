@@ -18,6 +18,7 @@ describe("class schedule time-zone helpers", () => {
 
   it("builds winter and summer class times as New York instants", () => {
     expect(buildSessionStartsAt("2026-01-16", "19:00")?.toISOString()).toBe("2026-01-17T00:00:00.000Z")
+    expect(buildSessionStartsAt("2026-12-27", "17:00")?.toISOString()).toBe("2026-12-27T22:00:00.000Z")
     expect(buildSessionStartsAt("2026-10-16", "19:00")?.toISOString()).toBe("2026-10-16T23:00:00.000Z")
   })
 

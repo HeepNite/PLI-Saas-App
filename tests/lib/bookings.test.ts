@@ -38,7 +38,7 @@ vi.mock("@/lib/prisma", () => ({
 }))
 
 vi.mock("@/lib/class-schedule", () => ({
-  buildSessionStartsAt: vi.fn(() => new Date("2026-05-08T20:10:00.000Z")),
+  buildSessionStartsAt: vi.fn(() => new Date("2026-05-09T00:10:00.000Z")),
   getCourseBySlug: vi.fn(() => ({ title: "Salsa Beginner / Open Level" })),
 }))
 
@@ -81,6 +81,25 @@ describe("syncScheduledAttendanceFromPurchase", () => {
         data: expect.objectContaining({ status: "checked_in" }),
       })
     )
+    expect(mockAttendanceCreate).not.toHaveBeenCalled()
+  })
+
+  it("reuses a booking saved with the legacy UTC wall clock instead of booking it twice", async () => {
+    mockAttendanceFindFirst.mockResolvedValue({ id: "att_legacy", status: "scheduled", metadata: { purchaseId: "purchase_1" } })
+
+    const { syncScheduledAttendanceFromPurchase } = await import("@/lib/bookings")
+    await syncScheduledAttendanceFromPurchase({
+      userId: "user_1",
+      purchaseId: "purchase_1",
+      courseSlug: "salsa-night-beginner",
+      date: "2026-05-08",
+      time: "20:10",
+    })
+
+    expect(mockAttendanceFindFirst.mock.calls[0][0].where.session.startsAt).toEqual({
+      in: [new Date("2026-05-09T00:10:00.000Z"), new Date("2026-05-08T20:10:00.000Z")],
+    })
+    expect(mockClassSessionUpsert).not.toHaveBeenCalled()
     expect(mockAttendanceCreate).not.toHaveBeenCalled()
   })
 
@@ -185,7 +204,7 @@ describe("syncScheduledAttendanceFromPurchase", () => {
     const courseSlug = "salsa-night-beginner"
     await syncScheduledAttendanceFromPurchase({ userId: "user_1", purchaseId: "purchase_1", courseSlug, date: "2026-05-08", time: "20:10" })
 
-    const startsAt = new Date("2026-05-08T20:10:00.000Z")
+    const startsAt = new Date("2026-05-09T00:10:00.000Z")
     const details = { title: "Salsa Beginner / Open Level", durationMinutes: 60, capacity: 12 }
     expect(buildSessionStartsAt).toHaveBeenCalledWith("2026-05-08", "20:10")
     expect(mockClassSessionUpsert).toHaveBeenCalledWith({

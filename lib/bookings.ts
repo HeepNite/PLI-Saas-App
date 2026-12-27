@@ -30,6 +30,9 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
   const time = input.time?.trim()
   const startsAt = fixedEvent?.startsAt ?? (date && time ? buildSessionStartsAt(date, time) : null)
   if (!startsAt) return null
+  // Bookings saved before the New York time fix hold the wall clock as UTC. Match them too, so the
+  // profile backfill reuses the booking instead of creating a second one and spending another credit.
+  const legacyStartsAt = new Date(`${date}T${time}:00.000Z`)
 
   const course = getCourseBySlug(input.courseSlug)
   const sessionTitle = fixedEvent?.title ?? (course?.title || input.courseTitle || input.courseSlug)
@@ -54,7 +57,7 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
         },
         session: {
           courseSlug: input.courseSlug,
-          startsAt,
+          startsAt: fixedEvent ? startsAt : { in: [startsAt, legacyStartsAt] },
         },
       },
     })

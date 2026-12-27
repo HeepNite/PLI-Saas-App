@@ -79,6 +79,13 @@ describe("transformPaymentRowsToAttendance reserved classes and times", () => {
     expect(events[0].time).toBe("20:10")
   })
 
+  it("shows the class time when the stored class start is the correct New York instant", () => {
+    const { events } = transformPaymentRowsToAttendance([
+      prepaidCardDropIn({ checkInStatus: "checked_in_no_package", checkInAt: "2026-11-11T01:10:00.000Z" }),
+    ])
+    expect(events[0].time).toBe("20:10")
+  })
+
   it("keeps showing a real arrival time recorded by a check-in", () => {
     const arrival = "2026-04-20T14:05:00.000Z"
     const { events } = transformPaymentRowsToAttendance([makeRow({ checkInStatus: "checked_in", checkInAt: arrival, checkedOutAt: null })])

@@ -990,7 +990,7 @@ describe("POST /api/staff/students", () => {
     expect(mockEnsureAttendancePackagePurchase).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
       attendanceId: "attendance_late_local_day",
       date: "2026-04-30",
-      time: "02:00",
+      time: "22:00",
     }))
   })
 

@@ -501,7 +501,6 @@ const createManualAttendanceTx = async (
       reason: "STAFF_CREATED_STUDENT_CHECK_IN",
     })
     const packagePurchase = reserveResult.packagePurchase || selectedPackage
-    const startsAtIso = session.startsAt.toISOString()
     await ensureAttendancePackagePurchase(tx, {
       attendanceId: attendance.id,
       userId: input.user.id,
@@ -514,8 +513,8 @@ const createManualAttendanceTx = async (
       packagePurchaseId: packagePurchase.id,
       source: "staff_created_student",
       purchaseSource: PURCHASE_SOURCE.FRONT_DESK,
-      date: input.date || startsAtIso.slice(0, 10),
-      time: startsAtIso.slice(11, 16),
+      date: input.date || getDateKeyInTimeZone(session.startsAt),
+      time: getTimeKeyInTimeZone(session.startsAt),
     })
   }
 
