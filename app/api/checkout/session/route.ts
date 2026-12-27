@@ -18,6 +18,8 @@ import { resolveSpecialClassIdentity } from "@/lib/checkout/special-class-identi
 import {
   admitSpecialClassReservation,
   failSpecialClassHold,
+  getSpecialClassIdempotencyKey,
+  isSpecialClassAdmissionClosed,
   preserveSpecialClassHold,
   updateSpecialClassPurchaseSession,
 } from "@/lib/checkout/special-class-reservation"
@@ -26,6 +28,7 @@ import {
   getSpecialClassHoldExpiresAt,
   isSpecialClassPriceCents,
 } from "@/lib/special-salsa-class/config"
+import { SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
 import {
   HERITAGE_PIN_CAMPAIGN_KEY,
   isHeritagePinAcquisitionDate,
@@ -58,6 +61,9 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 const specialCheckoutError = (code: string) => {
   const errors: Record<string, { status: number; error: string }> = {
     INVALID_CONTACT: { status: 400, error: "Please enter a valid name, email, phone number, and checkout attempt." },
+    INVALID_PRICE: { status: 400, error: `The price for this class is US$${SALSA_MUSICALIDAD.amountCents / 100}.` },
+    INVALID_PAYMENT_METHOD: { status: 400, error: "This class can only be reserved online by card." },
+    CHECKOUT_CLOSED: { status: 409, error: "Presale for this class has closed." },
     CONTACT_DETAILS_UNAVAILABLE: { status: 409, error: "We could not use those contact details. Please verify them and try again." },
     CHECKOUT_EXPIRED: { status: 409, error: "This checkout attempt expired. Please try again." },
     CHECKOUT_IN_PROGRESS: { status: 409, error: "A checkout is already in progress for these contact details. Please try again shortly." },
@@ -68,12 +74,31 @@ const specialCheckoutError = (code: string) => {
   return NextResponse.json({ error: resolved.error, code }, { status: resolved.status })
 }
 
-const handleSpecialClassCheckout = async (body: Record<string, unknown>) => {
+const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: SalsaEvent) => {
   const attemptId = typeof body.attemptId === "string" ? body.attemptId.trim() : ""
   const name = typeof body.name === "string" ? body.name : ""
   const email = typeof body.email === "string" ? body.email : ""
   const phone = typeof body.phone === "string" ? body.phone : ""
   if (!UUID_PATTERN.test(attemptId)) return specialCheckoutError("INVALID_CONTACT")
+
+  const isMusicalidad = event.checkoutKind === SALSA_MUSICALIDAD.checkoutKind
+  if (isMusicalidad) {
+    if ((Object.hasOwn(body, "amount") && body.amount !== event.amountCents) ||
+        (Object.hasOwn(body, "currency") && body.currency !== event.currency)) {
+      return specialCheckoutError("INVALID_PRICE")
+    }
+    if (Object.hasOwn(body, "paymentMethod") && body.paymentMethod !== "card") {
+      return specialCheckoutError("INVALID_PAYMENT_METHOD")
+    }
+    if (isSpecialClassAdmissionClosed(new Date(), event)) {
+      // A new attempt after kickoff must not create a guest account. Admission still verifies ownership.
+      const purchase = await prisma.purchase.findUnique({
+        where: { idempotencyKey: getSpecialClassIdempotencyKey(attemptId, event) },
+        select: { id: true },
+      })
+      if (!purchase) return specialCheckoutError("CHECKOUT_CLOSED")
+    }
+  }
 
   const identity = await resolveSpecialClassIdentity({ name, email, phone })
   if (!identity.ok) return specialCheckoutError(identity.code)
@@ -87,10 +112,13 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>) => {
     name: identity.name,
     phone: identity.phone,
     holdExpiresAt,
-  }, { now: () => requestNow })
+  }, { now: isMusicalidad ? () => new Date() : () => requestNow, event })
   if (!admission.ok) return specialCheckoutError(admission.code)
   const lockedAmountCents = admission.purchase.amount
-  if (!Number.isInteger(lockedAmountCents) || !isSpecialClassPriceCents(lockedAmountCents)) {
+  const priceMatchesEvent = isMusicalidad
+    ? lockedAmountCents === event.amountCents
+    : isSpecialClassPriceCents(lockedAmountCents)
+  if (!Number.isInteger(lockedAmountCents) || !priceMatchesEvent) {
     return specialCheckoutError("CHECKOUT_UNAVAILABLE")
   }
   const expiresAt = Math.floor(admission.holdExpiresAt.getTime() / 1000)
@@ -105,7 +133,7 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>) => {
     const sharesPersistedExpiry = existingSession.expires_at === expiresAt
     const holdIsActive = Date.now() < admission.holdExpiresAt.getTime()
     const sharesLockedAmount = existingSession.amount_total == null || existingSession.amount_total === lockedAmountCents
-    const sharesLockedCurrency = !existingSession.currency || existingSession.currency.toLowerCase() === SPECIAL_SALSA_CLASS.currency
+    const sharesLockedCurrency = !existingSession.currency || existingSession.currency.toLowerCase() === event.currency
     if (existingSession.status === "open" && existingSession.url && sharesPersistedExpiry && sharesLockedAmount && sharesLockedCurrency && holdIsActive) {
       return NextResponse.json({
         url: existingSession.url,
@@ -136,6 +164,8 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>) => {
   }
 
   const base = getBaseUrl()
+  const eventPath = isMusicalidad ? event.path : "/special-salsa-class"
+  const paymentMetadata = { specialEventKey: event.key, attemptId, lockedAmountCents: String(lockedAmountCents) }
   let session: Stripe.Checkout.Session
   try {
     session = await stripe!.checkout.sessions.create({
@@ -145,36 +175,28 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>) => {
       line_items: [{
         quantity: 1,
         price_data: {
-          currency: SPECIAL_SALSA_CLASS.currency,
+          currency: event.currency,
           unit_amount: lockedAmountCents,
           product_data: {
-            name: SPECIAL_SALSA_CLASS.title,
-            description: `${SPECIAL_SALSA_CLASS.durationMinutes} minutes • ${SPECIAL_SALSA_CLASS.address}`,
+            name: event.title,
+            description: `${event.durationMinutes} minutes • ${event.address}`,
           },
         },
       }],
-      success_url: `${base}/special-salsa-class/confirmation?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${base}/special-salsa-class?checkout=cancelled&attempt=${encodeURIComponent(attemptId)}`,
+      success_url: `${base}${eventPath}/confirmation?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${base}${eventPath}?${isMusicalidad ? "reserve=1&" : ""}checkout=cancelled&attempt=${encodeURIComponent(attemptId)}`,
       ...(identity.stripeCustomerId
         ? { customer: identity.stripeCustomerId }
         : { customer_creation: "always" as const, customer_email: identity.email }),
       expires_at: expiresAt,
-      payment_intent_data: {
-        metadata: {
-          specialEventKey: SPECIAL_SALSA_CLASS.key,
-          attemptId,
-          lockedAmountCents: String(lockedAmountCents),
-        },
-      },
+      payment_intent_data: { metadata: paymentMetadata },
       metadata: {
-        specialEventKey: SPECIAL_SALSA_CLASS.key,
-        attemptId,
-        lockedAmountCents: String(lockedAmountCents),
-        courseSlug: SPECIAL_SALSA_CLASS.courseSlug,
-        courseTitle: SPECIAL_SALSA_CLASS.title,
-        date: SPECIAL_SALSA_CLASS.localDate,
-        time: SPECIAL_SALSA_CLASS.localTime,
-        serviceId: SPECIAL_SALSA_CLASS.checkoutKind,
+        ...paymentMetadata,
+        courseSlug: event.courseSlug,
+        courseTitle: event.title,
+        date: event.localDate,
+        time: event.localTime,
+        serviceId: event.checkoutKind,
         userId: identity.clerkUserId,
         participants: "1",
         name: identity.name,
@@ -249,8 +271,9 @@ async function handleCheckoutSession(req: Request) {
   const bodyRecord = body && typeof body === "object" && !Array.isArray(body)
     ? body as Record<string, unknown>
     : {}
-  if (Object.hasOwn(bodyRecord, "checkoutKind") && bodyRecord.checkoutKind === SPECIAL_SALSA_CLASS.checkoutKind) {
-    return handleSpecialClassCheckout(bodyRecord)
+  if (Object.hasOwn(bodyRecord, "checkoutKind")) {
+    if (bodyRecord.checkoutKind === SPECIAL_SALSA_CLASS.checkoutKind) return handleSpecialClassCheckout(bodyRecord, SPECIAL_SALSA_CLASS)
+    if (bodyRecord.checkoutKind === SALSA_MUSICALIDAD.checkoutKind) return handleSpecialClassCheckout(bodyRecord, SALSA_MUSICALIDAD)
   }
 
   const {
