@@ -23,7 +23,7 @@ import { syncScheduledAttendanceFromPurchase } from "@/lib/bookings"
 import { awardPointsFromRule } from "@/lib/points/service"
 import { POINTS_RULE_KEYS } from "@/lib/points/constants"
 import { normalizePhone } from "@/lib/shared"
-import { FLOW_CONTEXT, PAYMENT_CHANNEL, PURCHASE_SOURCE, SETTLEMENT_STATUS, resolveKioskPurchaseSource } from "@/lib/payment-constants"
+import { FLOW_CONTEXT, PAYMENT_CHANNEL, PURCHASE_SOURCE, PURCHASE_STATUS, SETTLEMENT_STATUS, resolveKioskPurchaseSource } from "@/lib/payment-constants"
 import { ATTENDANCE_STATUS } from "@/lib/attendance-constants"
 import { getDateKeyInTimeZone, getTimeKeyInTimeZone, parseTime24 } from "@/lib/class-schedule"
 import { pickStripeMetadata, parseIntSafe, normalize, type StripeMetadata } from "@/lib/stripe-metadata"
@@ -36,6 +36,7 @@ import {
   touchStripeWebhookEventHeartbeat,
 } from "@/lib/stripe/webhook-event-store"
 import { SPECIAL_SALSA_CLASS, isSpecialClassPriceCents } from "@/lib/special-salsa-class/config"
+import { recordMusicalidadRefund } from "@/lib/checkout/special-class-refund"
 import { awardHeritagePinFromPaidPurchase } from "@/lib/campaigns/heritage-pin-entitlement"
 import {
   approvedInternalPurchase,
@@ -535,6 +536,8 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
 
 type PaidEventOutcome = "manual_resolution" | void
 
+const SETTLED_PURCHASE_STATUSES = [...SUCCESSFUL_PURCHASE_STATUSES, PURCHASE_STATUS.REFUNDED]
+
 /**
  * Defensive guard: staff marked this purchase "Collected" at the desk, so a card success now
  * would charge the student twice. Do not fulfill; record the event for manual resolution so
@@ -718,7 +721,7 @@ async function handlePaymentIntentFailure(event: Stripe.Event) {
     where: { stripePaymentIntentId: intent.id },
   })
   if (!purchase) return // failure events never create purchases
-  if (SUCCESSFUL_PURCHASE_STATUSES.includes(purchase.status)) return // status guard: never downgrade paid
+  if (SETTLED_PURCHASE_STATUSES.includes(purchase.status)) return // status guard: never downgrade paid or refunded
 
   await prisma.purchase.update({
     where: { id: purchase.id },
@@ -1255,7 +1258,7 @@ async function handleCheckoutSessionTerminal(event: Stripe.Event, status: "expir
     where: { stripeCheckoutSessionId: session.id },
   })
   if (!purchase) return // failure events never create purchases
-  if (SUCCESSFUL_PURCHASE_STATUSES.includes(purchase.status)) return // status guard: never downgrade paid
+  if (SETTLED_PURCHASE_STATUSES.includes(purchase.status)) return // status guard: never downgrade paid or refunded
 
   await prisma.purchase.update({
     where: { id: purchase.id },
@@ -1332,6 +1335,9 @@ export async function POST(req: Request) {
         break
       case "payment_intent.payment_failed":
         await handlePaymentIntentFailure(event)
+        break
+      case "charge.refunded":
+        await recordMusicalidadRefund(event.data.object as Stripe.Charge)
         break
       case "checkout.session.expired":
         await handleCheckoutSessionTerminal(event, "expired")

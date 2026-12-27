@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type Stripe from "stripe"
 
 const mockHeaders = vi.fn()
 const mockClerkClient = vi.fn()
@@ -14,6 +15,8 @@ const mockPurchaseCreate = vi.fn()
 const mockPurchaseUpdate = vi.fn()
 const mockPurchaseUpdateMany = vi.fn()
 const mockConstructEvent = vi.fn()
+const mockStripeCheckoutCreate = vi.fn<(params: Stripe.Checkout.SessionCreateParams, options?: Stripe.RequestOptions) => unknown>()
+const mockResolveSpecialClassIdentity = vi.fn()
 const mockStripePaymentIntentRetrieve = vi.fn()
 const mockStripeWebhookEventCreate = vi.fn()
 const mockStripeWebhookEventUpdateMany = vi.fn()
@@ -29,9 +32,12 @@ const mockPrisma = {
     findUnique: (...args: unknown[]) => mockPurchaseFindUnique(...args),
     findFirst: (...args: unknown[]) => mockPurchaseFindFirst(...args),
     create: (...args: unknown[]) => mockPurchaseCreate(...args),
+    count: vi.fn().mockResolvedValue(0),
     update: (...args: unknown[]) => mockPurchaseUpdate(...args),
     updateMany: (...args: unknown[]) => mockPurchaseUpdateMany(...args),
   },
+  classSession: { upsert: vi.fn() },
+  attendance: { deleteMany: vi.fn() },
   stripeWebhookEvent: {
     create: (...args: unknown[]) => mockStripeWebhookEventCreate(...args),
     updateMany: (...args: unknown[]) => mockStripeWebhookEventUpdateMany(...args),
@@ -62,6 +68,10 @@ vi.mock("@/lib/users", () => ({
   upsertUserByIdentifiers: (...args: unknown[]) => mockUpsertUserByIdentifiers(...args),
 }))
 
+vi.mock("@/lib/checkout/special-class-identity", () => ({
+  resolveSpecialClassIdentity: (...args: unknown[]) => mockResolveSpecialClassIdentity(...args),
+}))
+
 vi.mock("@/lib/packages", () => ({
   syncPackagePurchaseFromPaidPurchase: (...args: unknown[]) => mockSyncPackagePurchaseFromPaidPurchase(...args),
   revokeUnusedInternalPackagePurchaseTx: (...args: unknown[]) => mockRevokeUnusedInternalPackagePurchaseTx(...args),
@@ -77,6 +87,7 @@ vi.mock("@/lib/points/service", () => ({
 
 vi.mock("stripe", () => ({
   default: class Stripe {
+    checkout = { sessions: { create: mockStripeCheckoutCreate } }
     webhooks = {
       constructEvent: (...args: unknown[]) => mockConstructEvent(...args),
     }
@@ -108,6 +119,8 @@ describe("stripe webhook checkout session persistence", () => {
     mockPurchaseUpdate.mockReset()
     mockPurchaseUpdateMany.mockReset()
     mockConstructEvent.mockReset()
+    mockStripeCheckoutCreate.mockReset()
+    mockResolveSpecialClassIdentity.mockReset()
     mockStripePaymentIntentRetrieve.mockReset()
     mockStripeWebhookEventCreate.mockReset()
     mockStripeWebhookEventUpdateMany.mockReset()
@@ -117,6 +130,7 @@ describe("stripe webhook checkout session persistence", () => {
     mockDayOfWeekUpdate.mockReset()
     mockDayOfWeekCreate.mockReset()
     mockPrisma.$transaction.mockClear()
+    mockPrisma.attendance.deleteMany.mockReset()
 
     mockHeaders.mockResolvedValue({
       get: (name: string) => (name === "stripe-signature" ? "sig_test" : null),
@@ -1064,6 +1078,105 @@ describe("stripe webhook checkout session persistence", () => {
       time: "16:00",
       preferredStatus: "scheduled",
     }))
+  })
+
+  describe("January special Checkout", () => {
+    const januaryCheckout = () => {
+      const metadata = {
+        specialEventKey: "salsa-musicalidad-2027-01-10",
+        attemptId: "c6c05f53-2cc6-4a78-a35e-61daf6f13cb2",
+        lockedAmountCents: "3000",
+      }
+      const course = {
+        courseSlug: "special-salsa-musicalidad-2027-01-10",
+        courseTitle: "Salsa & Musicalidad with Nikolas Heredia",
+        serviceId: "salsa-musicalidad",
+      }
+      const session = {
+        id: "cs_musicalidad",
+        payment_status: "paid",
+        amount_total: 3000,
+        currency: "usd",
+        customer: "cus_musicalidad",
+        payment_intent: "pi_musicalidad",
+        metadata: {
+          ...metadata, ...course, date: "2027-01-10", time: "16:00", participants: "1",
+          userId: "clerk_special_1", email: "ada@example.com",
+          flowContext: "external_web", paymentSurface: "web_checkout",
+        },
+      }
+      const purchase = {
+        id: "purchase_musicalidad", status: "pending", amount: 3000, currency: "usd", ...course,
+        metadata: { ...metadata, holdExpiresAt: "2027-01-10T21:29:00.000Z" },
+      }
+      return {
+        session,
+        purchase,
+        intentMetadata: metadata,
+      }
+    }
+
+    const postJanuaryWebhook = async () => {
+      const { POST } = await import("@/app/api/stripe/webhook/route")
+      return POST(new Request("http://localhost/api/stripe/webhook", { method: "POST", body: "signed-january" }))
+    }
+
+    // One stored purchase shared by every event, so delivery order decides the outcome.
+    const storeJanuaryPurchase = (status = "pending", booked = status === "paid") => {
+      const fixture = januaryCheckout()
+      const row = { ...fixture.purchase, status, stripePaymentIntentId: null as string | null }
+      const update = (data: Partial<typeof row>) => Object.assign(row, data)
+      mockPurchaseFindUnique.mockImplementation(async ({ where }) => {
+        const byAttempt = where.idempotencyKey === `${fixture.intentMetadata.specialEventKey}:${fixture.intentMetadata.attemptId}`
+        return byAttempt || where.id === row.id || where.stripeCheckoutSessionId === fixture.session.id ||
+          (row.stripePaymentIntentId && where.stripePaymentIntentId === row.stripePaymentIntentId) ? { ...row } : null
+      })
+      mockPurchaseUpdateMany.mockImplementation(async ({ data }) => {
+        update(data)
+        return { count: 1 }
+      })
+      mockPurchaseUpdate.mockImplementation(async ({ data }) => update(data))
+      mockPrisma.attendance.deleteMany.mockImplementation(async ({ where }) => {
+        expect(where).toEqual({
+          status: "scheduled", metadata: { path: ["purchaseId"], equals: row.id },
+          session: { courseSlug: "special-salsa-musicalidad-2027-01-10" },
+        })
+        booked = false
+      })
+      const send = async (event: unknown) => {
+        mockConstructEvent.mockReturnValue(event)
+        return (await postJanuaryWebhook()).status
+      }
+      const refund = (change: object = {}) => send({
+        id: "evt_musicalidad_refund", type: "charge.refunded", livemode: true,
+        data: { object: {
+          id: "ch_musicalidad", object: "charge", payment_intent: "pi_musicalidad",
+          amount: 3000, amount_refunded: 3000, refunded: true, currency: "usd", metadata: fixture.intentMetadata, ...change,
+        } },
+      })
+      return { ...fixture, send, refund, state: () => ({ status: row.status, booked }) }
+    }
+
+    it("releases the seat and booking when Stripe confirms the full refund, and keeps them released", async () => {
+      const { refund, send, session, state } = storeJanuaryPurchase("paid")
+      expect(await refund()).toBe(200)
+      expect(state()).toEqual({ status: "refunded", booked: false })
+      expect(await send({ id: "evt_failed", type: "payment_intent.payment_failed", created: 1, data: { object: { id: "pi_musicalidad" } } })).toBe(200)
+      expect(await send({ id: "evt_expired", type: "checkout.session.expired", created: 1, data: { object: session } })).toBe(200)
+      expect(state()).toEqual({ status: "refunded", booked: false })
+      expect(mockStripePaymentIntentRetrieve).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ["a partial refund", { refunded: false, amount_refunded: 1000 }, 200],
+      ["an August refund", { metadata: { specialEventKey: "special-salsa-class-2026-08-30" } }, 200],
+      ["a refund of another amount", { amount: 2500, amount_refunded: 2500 }, 500],
+      ["a refund without its reservation", { metadata: { specialEventKey: "salsa-musicalidad-2027-01-10", attemptId: "other" } }, 500],
+    ])("keeps the seat on %s", async (_, change, status) => {
+      const { refund, state } = storeJanuaryPurchase("paid")
+      expect(await refund(change)).toBe(status)
+      expect(state()).toEqual({ status: "paid", booked: true })
+    })
   })
 
   it("rejects a special Checkout Session whose amount differs from the locked Purchase", async () => {
