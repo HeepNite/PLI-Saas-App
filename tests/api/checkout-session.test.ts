@@ -14,6 +14,9 @@ const mockUpdateSpecialClassPurchaseSession = vi.fn()
 const mockFailSpecialClassHold = vi.fn()
 const mockPreserveSpecialClassHold = vi.fn()
 const mockFindHeritagePinEntitlement = vi.fn()
+const mockFindSpecialClassPurchase = vi.fn()
+
+vi.mock("@/lib/prisma", () => ({ prisma: { purchase: { findUnique: (...args: unknown[]) => mockFindSpecialClassPurchase(...args) } } }))
 
 vi.mock("@/lib/checkout", () => ({
   resolveCheckoutPreparation: (...args: unknown[]) => mockResolveCheckoutPreparation(...args),
@@ -34,7 +37,8 @@ vi.mock("@/lib/campaigns/heritage-pin-entitlement", () => ({
   findHeritagePinEntitlementForIdentity: (...args: unknown[]) => mockFindHeritagePinEntitlement(...args),
 }))
 
-vi.mock("@/lib/checkout/special-class-reservation", () => ({
+vi.mock("@/lib/checkout/special-class-reservation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/checkout/special-class-reservation")>(),
   admitSpecialClassReservation: (...args: unknown[]) => mockAdmitSpecialClassReservation(...args),
   updateSpecialClassPurchaseSession: (...args: unknown[]) => mockUpdateSpecialClassPurchaseSession(...args),
   failSpecialClassHold: (...args: unknown[]) => mockFailSpecialClassHold(...args),
@@ -74,6 +78,7 @@ describe("checkout session route", () => {
     mockUpdateSpecialClassPurchaseSession.mockReset()
     mockFailSpecialClassHold.mockReset()
     mockPreserveSpecialClassHold.mockReset()
+    mockFindSpecialClassPurchase.mockReset().mockResolvedValue(null)
     mockFindHeritagePinEntitlement.mockReset()
     mockFindHeritagePinEntitlement.mockResolvedValue(null)
 
@@ -872,6 +877,190 @@ describe("checkout session route", () => {
     const soldOut = await POST(request())
     expect(soldOut.status).toBe(409)
     await expect(soldOut.json()).resolves.toMatchObject({ code: "SOLD_OUT" })
+  })
+
+  describe("Salsa & Musicalidad checkout", () => {
+    const attemptId = "c6c05f53-2cc6-4a78-a35e-61daf6f13cb2"
+    const holdExpiresAt = new Date("2027-01-10T21:29:00.000Z")
+    const expiresAt = holdExpiresAt.getTime() / 1000
+    const idempotencyKey = `salsa-musicalidad-2027-01-10:${attemptId}`
+    const submit = async (extra: Record<string, unknown> = {}) => {
+      const { POST } = await import("@/app/api/checkout/session/route")
+      return POST(new Request("http://localhost/api/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({
+          checkoutKind: "salsa-musicalidad",
+          attemptId,
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          phone: "+12015550123",
+          ...extra,
+        }),
+      }))
+    }
+
+    const queueAdmissionUntil = async (resumeAt: string, existing = false) => {
+      const { admitSpecialClassReservation } = await vi.importActual<typeof import("@/lib/checkout/special-class-reservation")>("@/lib/checkout/special-class-reservation")
+      const purchase = {
+        findUnique: vi.fn().mockResolvedValue(existing ? {
+          id: "purchase_january", amount: 3000, status: "pending", stripeCheckoutSessionId: "cs_january",
+          userId: "db_special_1", courseSlug: "special-salsa-musicalidad-2027-01-10",
+          metadata: { holdExpiresAt: holdExpiresAt.toISOString() },
+        } : null),
+        findFirst: vi.fn().mockResolvedValue(null),
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn().mockResolvedValue({ id: "purchase_january", amount: 3000, status: "pending", stripeCheckoutSessionId: null }),
+        updateMany: vi.fn(),
+      }
+      mockAdmitSpecialClassReservation.mockImplementationOnce((
+        input: Parameters<typeof admitSpecialClassReservation>[0],
+        options: Parameters<typeof admitSpecialClassReservation>[1],
+      ) => admitSpecialClassReservation(input, {
+        ...options,
+        db: { $transaction: async (run) => {
+          await Promise.resolve()
+          vi.setSystemTime(new Date(resumeAt))
+          return run({ purchase, classSession: { upsert: vi.fn() } })
+        } },
+      }))
+      return purchase
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date("2027-01-10T20:59:00.000Z"))
+      mockAdmitSpecialClassReservation.mockResolvedValue({
+        ok: true,
+        kind: "created",
+        holdExpiresAt,
+        idempotencyKey,
+        purchase: { id: "purchase_january", amount: 3000, status: "pending", stripeCheckoutSessionId: null },
+      })
+      mockCreateCheckoutSession.mockResolvedValue({
+        id: "cs_january", url: "https://stripe.test/january", expires_at: expiresAt,
+      })
+    })
+
+    it("starts a $30 card checkout at 3:59 with a full hold, January URLs and production metadata", async () => {
+      const response = await submit({ courseSlug: "forged", date: "2030-01-01", participants: 5 })
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({
+        url: "https://stripe.test/january",
+        sessionId: "cs_january",
+        expiresAt: holdExpiresAt.toISOString(),
+      })
+      expect(mockValidate).not.toHaveBeenCalled()
+      expect(mockResolveSpecialClassIdentity).toHaveBeenCalledOnce()
+      expect(mockAdmitSpecialClassReservation).toHaveBeenCalledWith(
+        expect.objectContaining({ attemptId, dbUserId: "db_special_1", holdExpiresAt }),
+        expect.objectContaining({ event: expect.objectContaining({ capacity: 40, key: "salsa-musicalidad-2027-01-10" }) }),
+      )
+      const signedFields = { specialEventKey: "salsa-musicalidad-2027-01-10", attemptId, lockedAmountCents: "3000" }
+      expect(mockCreateCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
+        mode: "payment",
+        payment_method_types: ["card"],
+        client_reference_id: "clerk_special_1",
+        customer_creation: "always",
+        customer_email: "ada@example.com",
+        line_items: [{ quantity: 1, price_data: expect.objectContaining({ unit_amount: 3000, currency: "usd" }) }],
+        expires_at: expiresAt,
+        success_url: "http://localhost:3000/salsa-musicalidad/confirmation?session_id={CHECKOUT_SESSION_ID}",
+        cancel_url: `http://localhost:3000/salsa-musicalidad?reserve=1&checkout=cancelled&attempt=${attemptId}`,
+        payment_intent_data: { metadata: signedFields },
+        metadata: {
+          ...signedFields,
+          courseSlug: "special-salsa-musicalidad-2027-01-10",
+          courseTitle: "Salsa & Musicalidad with Nikolas Heredia",
+          date: "2027-01-10",
+          time: "16:00",
+          serviceId: "salsa-musicalidad",
+          userId: "clerk_special_1",
+          participants: "1",
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          phone: "+12015550123",
+          flowContext: "external_web",
+          paymentSurface: "web_checkout",
+        },
+      }), { idempotencyKey })
+      expect(mockUpdateSpecialClassPurchaseSession).toHaveBeenCalledWith("purchase_january", "cs_january")
+    })
+
+    it.each([
+      [{ amount: 2000 }, "INVALID_PRICE", "The price for this class is US$30."],
+      [{ currency: "eur" }, "INVALID_PRICE", "The price for this class is US$30."],
+      [{ paymentMethod: "cash" }, "INVALID_PAYMENT_METHOD", "This class can only be reserved online by card."],
+    ] as const)("rejects %j before identity, admission or Stripe", async (extra, code, error) => {
+      const response = await submit(extra)
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toEqual({ code, error })
+      expect(mockResolveSpecialClassIdentity).not.toHaveBeenCalled()
+      expect(mockAdmitSpecialClassReservation).not.toHaveBeenCalled()
+      expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
+      expect(mockUpdateSpecialClassPurchaseSession).not.toHaveBeenCalled()
+    })
+
+    it("rejects an existing hold with a non-January locked amount without touching it", async () => {
+      mockAdmitSpecialClassReservation.mockResolvedValueOnce({
+        ok: true,
+        kind: "existing",
+        holdExpiresAt,
+        idempotencyKey,
+        purchase: { id: "purchase_january", amount: 2500, status: "pending", stripeCheckoutSessionId: "cs_january" },
+      })
+      const response = await submit()
+      expect(response.status).toBe(500)
+      await expect(response.json()).resolves.toEqual({
+        code: "CHECKOUT_UNAVAILABLE",
+        error: "Unable to start checkout. Please try again.",
+      })
+      expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
+      expect(mockRetrieveCheckoutSession).not.toHaveBeenCalled()
+      expect(mockFailSpecialClassHold).not.toHaveBeenCalled()
+      expect(mockUpdateSpecialClassPurchaseSession).not.toHaveBeenCalled()
+    })
+
+    it("closes new checkout attempts at 4:00 before resolving or creating an identity", async () => {
+      vi.setSystemTime(new Date("2027-01-10T21:00:00.000Z"))
+      const response = await submit()
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toEqual({ code: "CHECKOUT_CLOSED", error: "Presale for this class has closed." })
+      expect(mockFindSpecialClassPurchase).toHaveBeenCalledWith(expect.objectContaining({ where: { idempotencyKey } }))
+      expect(mockResolveSpecialClassIdentity).not.toHaveBeenCalled()
+      expect(mockAdmitSpecialClassReservation).not.toHaveBeenCalled()
+      expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
+      expect(mockUpdateSpecialClassPurchaseSession).not.toHaveBeenCalled()
+    })
+
+    it("rejects a new checkout queued at 3:59 when its reservation transaction starts at 4:00", async () => {
+      const purchase = await queueAdmissionUntil("2027-01-10T21:00:00.000Z")
+      const response = await submit()
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toEqual({ code: "CHECKOUT_CLOSED", error: "Presale for this class has closed." })
+      expect(purchase.create).not.toHaveBeenCalled()
+      expect(purchase.updateMany).not.toHaveBeenCalled()
+      expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
+      expect(mockUpdateSpecialClassPurchaseSession).not.toHaveBeenCalled()
+    })
+
+    it("returns the same open 3:59 Stripe checkout after waiting until 4:05, without extending the hold", async () => {
+      vi.setSystemTime(new Date("2027-01-10T21:00:00.000Z"))
+      mockFindSpecialClassPurchase.mockResolvedValueOnce({ id: "purchase_january" })
+      const purchase = await queueAdmissionUntil("2027-01-10T21:05:00.000Z", true)
+      mockRetrieveCheckoutSession.mockResolvedValueOnce({
+        id: "cs_january", url: "https://stripe.test/january", status: "open", expires_at: expiresAt, amount_total: 3000, currency: "usd",
+      })
+      const response = await submit()
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({
+        url: "https://stripe.test/january", sessionId: "cs_january", expiresAt: holdExpiresAt.toISOString(),
+      })
+      expect(mockRetrieveCheckoutSession).toHaveBeenCalledWith("cs_january")
+      expect(purchase.create).not.toHaveBeenCalled()
+      expect(purchase.updateMany).not.toHaveBeenCalled()
+      expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
+      expect(mockUpdateSpecialClassPurchaseSession).not.toHaveBeenCalled()
+    })
   })
 
   describe("mobile QR cancel_url kiosk cash grant", () => {
