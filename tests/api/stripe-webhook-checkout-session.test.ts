@@ -129,7 +129,7 @@ describe("stripe webhook checkout session persistence", () => {
     mockDayOfWeekFindUnique.mockReset()
     mockDayOfWeekUpdate.mockReset()
     mockDayOfWeekCreate.mockReset()
-    mockPrisma.$transaction.mockClear()
+    mockPrisma.$transaction.mockReset()
     mockPrisma.attendance.deleteMany.mockReset()
 
     mockHeaders.mockResolvedValue({
@@ -1113,6 +1113,11 @@ describe("stripe webhook checkout session persistence", () => {
         session,
         purchase,
         intentMetadata: metadata,
+        event: {
+          id: "evt_musicalidad", type: "checkout.session.completed",
+          created: Date.parse("2027-01-10T21:05:00.000Z") / 1000,
+          data: { object: session },
+        },
       }
     }
 
@@ -1120,6 +1125,107 @@ describe("stripe webhook checkout session persistence", () => {
       const { POST } = await import("@/app/api/stripe/webhook/route")
       return POST(new Request("http://localhost/api/stripe/webhook", { method: "POST", body: "signed-january" }))
     }
+
+    const expectNoFulfillment = () => {
+      expect(mockUpsertUserByIdentifiers).not.toHaveBeenCalled()
+      expect(mockPurchaseUpsert).not.toHaveBeenCalled()
+      expect(mockPurchaseCreate).not.toHaveBeenCalled()
+      expect(mockPurchaseUpdate).not.toHaveBeenCalled()
+      expect(mockPurchaseUpdateMany).not.toHaveBeenCalled()
+      expect(mockSyncScheduledAttendanceFromPurchase).not.toHaveBeenCalled()
+      expect(mockSyncPackagePurchaseFromPaidPurchase).not.toHaveBeenCalled()
+      expect(mockAwardPointsFromRule).not.toHaveBeenCalled()
+      expect(mockDayOfWeekUpdate).not.toHaveBeenCalled()
+      expect(mockDayOfWeekCreate).not.toHaveBeenCalled()
+    }
+
+    it("fulfills one January attendance after verifying a locally signed Stripe Checkout event", async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date("2027-01-10T21:05:00.000Z"))
+      const { event, purchase, session } = januaryCheckout()
+      const { default: StripeSDK } = await vi.importActual<typeof import("stripe")>("stripe")
+      const { webhooks } = new StripeSDK("sk_test")
+      const payload = JSON.stringify(event)
+      const signature = webhooks.generateTestHeaderString({ payload, secret: "whsec_test", timestamp: event.created })
+      mockHeaders.mockResolvedValueOnce(new Headers({ "stripe-signature": signature }))
+      mockConstructEvent.mockImplementationOnce(webhooks.constructEvent.bind(webhooks))
+      mockPurchaseFindUnique.mockResolvedValueOnce(purchase)
+      mockPurchaseUpsert.mockResolvedValueOnce({ id: purchase.id, createdAt: new Date("2027-01-10T20:59:00.000Z") })
+
+      const { POST } = await import("@/app/api/stripe/webhook/route")
+      const response = await POST(new Request("http://localhost/api/stripe/webhook", { method: "POST", body: payload }))
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('{"received":true}')
+      expect(mockConstructEvent).toHaveBeenCalledWith(payload, signature, "whsec_test")
+      expect(mockPurchaseUpsert).toHaveBeenCalledTimes(1)
+      expect(mockPurchaseUpsert).toHaveBeenCalledWith(expect.objectContaining({
+        where: { stripeCheckoutSessionId: session.id },
+        update: expect.objectContaining({ status: "paid", currency: "usd", amount: 3000 }),
+      }))
+      expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledTimes(1)
+      expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledWith(expect.objectContaining({
+        purchaseId: purchase.id, courseSlug: "special-salsa-musicalidad-2027-01-10",
+        date: "2027-01-10", time: "16:00", preferredStatus: "scheduled",
+      }))
+    })
+
+    const mismatches: [string, (fixture: ReturnType<typeof januaryCheckout>) => void][] = [
+      ["an unknown event marker", ({ session }) => { session.metadata.specialEventKey = "unknown-event" }],
+      ["no event marker", ({ session }) => { Reflect.deleteProperty(session.metadata, "specialEventKey") }],
+      ["an August session for a January purchase", ({ session }) => {
+        Object.assign(session.metadata, { specialEventKey: "special-salsa-class-2026-08-30", lockedAmountCents: "2500" })
+        session.amount_total = 2500
+      }],
+      ["a January session for an August purchase", ({ purchase }) => { purchase.metadata.specialEventKey = "special-salsa-class-2026-08-30" }],
+      ["mixed signed event facts", ({ session }) => { session.metadata.courseSlug = "special-salsa-calena-2026-08-30" }],
+      ["mixed stored event facts", ({ purchase }) => { purchase.serviceId = "special-salsa-class" }],
+      ["an August price in both records", ({ session, purchase }) => {
+        session.amount_total = purchase.amount = 2500
+        session.metadata.lockedAmountCents = purchase.metadata.lockedAmountCents = "2500"
+      }],
+      ["non-USD currency in both records", ({ session, purchase }) => { session.currency = purchase.currency = "eur" }],
+      ["missing signed currency", ({ session }) => { Reflect.deleteProperty(session, "currency") }],
+      ["a malformed signed amount echo", ({ session }) => { session.metadata.lockedAmountCents = "3000junk" }],
+      ["a different stored amount", ({ purchase }) => { purchase.amount = 2500 }],
+      ["a different stored attempt", ({ purchase }) => { purchase.metadata.attemptId = "67cb9032-14a9-49df-8f38-d15bcbb52bd4" }],
+      ["no linked purchase", ({ session }) => { session.id = "cs_without_a_hold" }],
+    ]
+
+    it.each(mismatches)("rejects %s without fulfilling", async (_, change) => {
+      const fixture = januaryCheckout()
+      change(fixture)
+      mockPurchaseFindUnique.mockImplementation(async ({ where }) => where.stripeCheckoutSessionId === "cs_musicalidad" ? fixture.purchase : null)
+      mockConstructEvent.mockReturnValue(fixture.event)
+
+      const response = await postJanuaryWebhook()
+      expect(response.status).toBe(500)
+      expect(await response.text()).toBe("Webhook handler failed")
+      expectNoFulfillment()
+    })
+
+    it("does not fulfill an unpaid Checkout Session", async () => {
+      const { session, purchase, event } = januaryCheckout()
+      session.payment_status = "unpaid"
+      mockPurchaseFindUnique.mockResolvedValueOnce(purchase)
+      mockConstructEvent.mockReturnValue(event)
+      const response = await postJanuaryWebhook()
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('{"received":true}')
+      expectNoFulfillment()
+    })
+
+    it("acknowledges the special PaymentIntent without fulfilling before Checkout completes", async () => {
+      const { intentMetadata } = januaryCheckout()
+      mockConstructEvent.mockReturnValue({
+        id: "evt_musicalidad_intent", type: "payment_intent.succeeded",
+        data: { object: { id: "pi_musicalidad", amount: 3000, currency: "usd", metadata: intentMetadata } },
+      })
+      const response = await postJanuaryWebhook()
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('{"received":true}')
+      expectNoFulfillment()
+    })
 
     // One stored purchase shared by every event, so delivery order decides the outcome.
     const storeJanuaryPurchase = (status = "pending", booked = status === "paid") => {
@@ -1131,17 +1237,25 @@ describe("stripe webhook checkout session persistence", () => {
         return byAttempt || where.id === row.id || where.stripeCheckoutSessionId === fixture.session.id ||
           (row.stripePaymentIntentId && where.stripePaymentIntentId === row.stripePaymentIntentId) ? { ...row } : null
       })
-      mockPurchaseUpdateMany.mockImplementation(async ({ data }) => {
+      mockPurchaseUpdateMany.mockImplementation(async ({ where, data }) => {
+        if (row.status === where.status?.not) return { count: 0 }
+        if (where.OR && !where.OR.some((bound: Partial<typeof row>) => bound.stripePaymentIntentId === row.stripePaymentIntentId)) return { count: 0 }
         update(data)
         return { count: 1 }
       })
       mockPurchaseUpdate.mockImplementation(async ({ data }) => update(data))
+      mockPurchaseUpsert.mockImplementation(async ({ update: data }) => update(data))
+      mockSyncScheduledAttendanceFromPurchase.mockImplementation(async () => { booked = true })
       mockPrisma.attendance.deleteMany.mockImplementation(async ({ where }) => {
         expect(where).toEqual({
           status: "scheduled", metadata: { path: ["purchaseId"], equals: row.id },
           session: { courseSlug: "special-salsa-musicalidad-2027-01-10" },
         })
         booked = false
+      })
+      mockPrisma.$transaction.mockImplementation(async (callback) => {
+        const before = { ...row }
+        return callback(mockPrisma).catch((error) => { update(before); throw error })
       })
       const send = async (event: unknown) => {
         mockConstructEvent.mockReturnValue(event)
@@ -1154,7 +1268,7 @@ describe("stripe webhook checkout session persistence", () => {
           amount: 3000, amount_refunded: 3000, refunded: true, currency: "usd", metadata: fixture.intentMetadata, ...change,
         } },
       })
-      return { ...fixture, send, refund, state: () => ({ status: row.status, booked }) }
+      return { ...fixture, send, pay: () => send(fixture.event), refund, state: () => ({ status: row.status, booked }) }
     }
 
     it("releases the seat and booking when Stripe confirms the full refund, and keeps them released", async () => {
@@ -1176,6 +1290,52 @@ describe("stripe webhook checkout session persistence", () => {
       const { refund, state } = storeJanuaryPurchase("paid")
       expect(await refund(change)).toBe(status)
       expect(state()).toEqual({ status: "paid", booked: true })
+    })
+
+    it("keeps the reservation paid until its booking can be released too", async () => {
+      const { refund, state } = storeJanuaryPurchase("paid")
+      mockPrisma.attendance.deleteMany.mockRejectedValueOnce(new Error("database unavailable"))
+      expect(await refund()).toBe(500)
+      expect(state()).toEqual({ status: "paid", booked: true })
+      expect(await refund()).toBe(200)
+      expect(state()).toEqual({ status: "refunded", booked: false })
+    })
+
+    it("does not refund a reservation that another payment settled", async () => {
+      const { pay, refund, state } = storeJanuaryPurchase()
+      await pay()
+      expect(await refund({ payment_intent: "pi_other" })).toBe(500)
+      expect(state()).toEqual({ status: "paid", booked: true })
+    })
+
+    it("books a paid reservation once and releases it on a later refund", async () => {
+      const { pay, refund, state } = storeJanuaryPurchase()
+      expect(await pay()).toBe(200)
+      expect(state()).toEqual({ status: "paid", booked: true })
+      expect(await refund()).toBe(200)
+      expect(state()).toEqual({ status: "refunded", booked: false })
+    })
+
+    it("never books a refunded reservation when the paid event arrives late", async () => {
+      const { pay, refund, state } = storeJanuaryPurchase()
+      expect(await refund()).toBe(200)
+      expect(await pay()).toBe(200)
+      expect(state()).toEqual({ status: "refunded", booked: false })
+      expect(mockSyncScheduledAttendanceFromPurchase).not.toHaveBeenCalled()
+    })
+
+    it.each([[200], [500]])("removes the booking when the refund lands while the class is being booked (first answer %s)", async (first) => {
+      const { event, pay, refund, state } = storeJanuaryPurchase()
+      const book = mockSyncScheduledAttendanceFromPurchase.getMockImplementation()
+      mockSyncScheduledAttendanceFromPurchase.mockImplementationOnce(async () => {
+        await refund()
+        mockConstructEvent.mockReturnValue(event)
+        await book?.()
+        if (first === 500) throw new Error("booking interrupted")
+      })
+      expect(await pay()).toBe(first)
+      if (first === 500) expect(await pay()).toBe(200)
+      expect(state()).toEqual({ status: "refunded", booked: false })
     })
   })
 
