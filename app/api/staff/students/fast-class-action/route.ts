@@ -5,12 +5,15 @@ import { findConsecutiveLinkBetween } from "@/lib/course-links"
 import { reservePackageCreditForAttendanceTx } from "@/lib/packages"
 import { ensureAttendancePackagePurchase } from "@/lib/purchase-attendance"
 import { prisma } from "@/lib/prisma"
-import { buildRateLimitKey, getClientIp } from "@/lib/security/rate-limit"
+import { getClientIp } from "@/lib/security/rate-limit"
+import { canAccessStaffPortalSection } from "@/lib/security/staff-access"
 import { withStaffGuard } from "@/lib/security/with-staff-guard"
 import { authorizeStudentOperationalRequest } from "@/lib/security/staff-portal-auth"
 import { PURCHASE_SOURCE, PURCHASE_STATUS, SETTLEMENT_STATUS } from "@/lib/payment-constants"
 import { isCompletedPaymentStatus, isPendingProcessablePurchase, normalizeSettlementStatus } from "@/app/api/staff/payments/shared"
 import { asObject, asText } from "@/lib/shared"
+import { SALSA_MUSICALIDAD } from "@/lib/special-salsa-class/musicalidad"
+import { recordJanuaryReceipt } from "./january-receipt"
 
 export const runtime = "nodejs"
 
@@ -245,6 +248,19 @@ export async function POST(req: Request) {
   const body = await parseBody(req)
   if (!body) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
   const userId = asText(body.userId)
+  if (Object.hasOwn(body, "cashReceivedFor")) {
+    if (body.cashReceivedFor !== SALSA_MUSICALIDAD.key || Object.keys(body).length !== 2 || !userId || body.userId !== userId) {
+      return NextResponse.json({ error: "Invalid January cash receipt request." }, { status: 400 })
+    }
+    // Cash settlement requires the same Students section access as staff payments.
+    if (!canAccessStaffPortalSection(staffAuth.role, staffAuth.category, "students")) {
+      return NextResponse.json({ error: "Insufficient role" }, { status: 403 })
+    }
+    const result = await recordJanuaryReceipt(userId, staffAuth, getClientIp(req))
+    return "error" in result
+      ? NextResponse.json({ error: result.error }, { status: result.status })
+      : NextResponse.json(result)
+  }
   if (!userId) return NextResponse.json({ error: "userId is required" }, { status: 400 })
 
   const now = new Date()

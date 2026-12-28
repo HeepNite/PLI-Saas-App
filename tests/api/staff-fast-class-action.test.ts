@@ -111,11 +111,13 @@ describe("POST /api/staff/students/fast-class-action", () => {
     const res = await postFastAction({ userId: "user_1" })
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toMatchObject({
+    await expect(res.json()).resolves.toEqual({
       mode: "fast_pay",
       attendanceId: "attendance_1",
       purchaseId: "purchase_1",
       outstandingBalanceAddedCents: 2000,
+      promoOffer: null,
+      promoResult: null,
     })
     expect(mockTx.attendance.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: "checked_in_no_package" }),
