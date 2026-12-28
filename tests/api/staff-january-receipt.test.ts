@@ -3,7 +3,8 @@ import { POST } from "@/app/api/staff/students/fast-class-action/route"
 import { admitSpecialClassReservation, getSpecialClassAvailability } from "@/lib/checkout/special-class-reservation"
 import { SALSA_MUSICALIDAD as event } from "@/lib/special-salsa-class/musicalidad"
 
-const { authorize, rateLimit } = vi.hoisted(() => ({ authorize: vi.fn(), rateLimit: vi.fn() }))
+const { authorize, rateLimit, retrieve, expire } = vi.hoisted(() => ({ authorize: vi.fn(), rateLimit: vi.fn(), retrieve: vi.fn(), expire: vi.fn() }))
+vi.mock("stripe", () => ({ default: class { checkout = { sessions: { retrieve, expire } } } }))
 vi.mock("@/lib/security/staff-portal-auth", () => ({ authorizeStudentOperationalRequest: authorize }))
 vi.mock("@/lib/security/rate-limit", () => ({
   consumeRateLimit: rateLimit, buildRateLimitKey: (scope: string) => scope, getClientIp: () => "127.0.0.1",
@@ -23,7 +24,17 @@ const errors = {
   conflict: "This student's attendance is already linked or checked out.", failed: "Unable to record the January cash receipt. Please try again.",
 }
 type Row = Record<string, unknown>
-type Purchase = Row & { id: string; userId: string; courseSlug: string; status: string; createdAt: Date; amount?: number }
+type Purchase = Row & { id: string; userId: string; courseSlug: string; status: string; createdAt: Date; amount?: number;
+  stripeCheckoutSessionId?: string | null; stripePaymentIntentId?: string | null }
+const linkedPurchases = async (rows: Purchase[], { where }: { where: { courseSlug: string; status: { in: string[] } } }) =>
+  rows.filter(row => row.courseSlug === where.courseSlug && where.status.in.includes(row.status) &&
+    (row.stripeCheckoutSessionId != null || row.stripePaymentIntentId != null)).map(row => ({
+    ...row, stripeCheckoutSessionId: row.stripeCheckoutSessionId ?? null, stripePaymentIntentId: row.stripePaymentIntentId ?? null,
+  }))
+type LapsedWhere = { userId?: string; courseSlug: string; status: "pending"; createdAt: { gt: Date; lte: Date } }
+const lapsedHolds = (rows: Purchase[], { userId, courseSlug, createdAt }: LapsedWhere) => rows.filter(row =>
+  row.courseSlug === courseSlug && row.status === "pending" && row.stripeCheckoutSessionId && (!userId || userId === row.userId) &&
+  row.createdAt > createdAt.gt && row.createdAt <= createdAt.lte)
 type InventoryWhere = { userId?: string; courseSlug: string; OR: [{ status: { in: string[] } }, { status: string; createdAt: { gt: Date } }] }
 const select = (rows: Purchase[], { courseSlug, userId, OR: [paid, live] }: InventoryWhere) => rows.filter(row =>
   row.courseSlug === courseSlug && (!userId || userId === row.userId) &&
@@ -36,7 +47,18 @@ const db = {
   user: { findUnique: vi.fn(async ({ where }: { where: { id: string } }) => where.id === student.id ? student : null) },
   // Leave ordinary Fast Pay executable in RED, but never let it write anything.
   courseCatalog: { findMany: vi.fn(async () => []) },
-  purchase: { count: async ({ where }: { where: InventoryWhere }) => select(state.purchases, where).length },
+  purchase: {
+    findMany: async (input: { where: LapsedWhere } | Parameters<typeof linkedPurchases>[1]) => "createdAt" in input.where
+      ? lapsedHolds(state.purchases, input.where)
+      : linkedPurchases(state.purchases, input as Parameters<typeof linkedPurchases>[1]),
+    updateMany: async ({ where, data }: { where: { id: string; status: string }; data: Row }) => {
+      const rows = state.purchases.filter(row => row.id === where.id && row.status === where.status)
+      rows.forEach(row => Object.assign(row, data))
+      revision++
+      return { count: rows.length }
+    },
+    count: async ({ where }: { where: InventoryWhere }) => select(state.purchases, where).length,
+  },
   $transaction: vi.fn(async (callback, options) => {
     expect(options).toEqual({ isolationLevel: "Serializable" })
     const staged = structuredClone(state), observed = revision
@@ -52,6 +74,7 @@ const db = {
         update: async ({ data }: { data: Row }) => Object.assign(staged.attendance[0], data),
       },
       purchase: {
+        findMany: (input: Parameters<typeof linkedPurchases>[1]) => linkedPurchases(staged.purchases, input),
         findUnique: async () => null,
         findFirst: async ({ where }: { where: InventoryWhere }) => select(staged.purchases, where)[0] ?? null,
         count: async ({ where }: { where: InventoryWhere }) => select(staged.purchases, where).length,
@@ -87,18 +110,37 @@ const rejectWithoutChanges = async (status: number, error: string, body: unknown
   expect(db.courseCatalog.findMany).not.toHaveBeenCalled()
 }
 const seed = (status: string, userId = `other_${state.purchases.length}`, createdAt = at("20:45:00"), courseSlug: string = event.courseSlug) => {
-  state.purchases.push({ id: userId, userId, status, createdAt, courseSlug })
+  const row: Purchase = { id: userId, userId, status, createdAt, courseSlug }
+  state.purchases.push(row)
+  return row
 }
+const lastStripeSpot = (userId = "stripe-student", status = "pending") => {
+  for (let i = 0; i < 39; i++) seed("paid")
+  const hold = seed(status, userId, at("20:50:00"))
+  hold.stripeCheckoutSessionId = "cs_january"
+  vi.setSystemTime(at("21:20:01"))
+  return hold
+}
+const stripeHold = (userId: string, time: string, status = "pending") => {
+  const hold = seed(status, userId, at(time))
+  hold.stripeCheckoutSessionId = `cs_${userId}`
+  return hold
+}
+const closedSession = async (id: string) => ({ id, metadata: { specialEventKey: event.key }, status: "expired", payment_status: "unpaid", payment_intent: null })
+const session = { id: "cs_january", metadata: { specialEventKey: event.key } }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.stubEnv("STRIPE_SECRET_KEY", "mock-january-receipt")
+  retrieve.mockReset().mockRejectedValue(new Error("Unexpected Stripe read"))
+  expire.mockReset().mockRejectedValue(new Error("Unexpected Stripe expiry"))
   vi.useFakeTimers()
   vi.setSystemTime(at("20:45:00"))
   state = empty(); revision = 0; beforeCommit = undefined
   authorize.mockResolvedValue(staff)
   rateLimit.mockReturnValue({ ok: true })
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
 
 describe("January cash receipt via Fast Class Action", () => {
   it.each(["20:45:00", "22:29:59.999"])("records USD 30 and actual admission atomically at %s", async (time) => {
@@ -158,6 +200,123 @@ describe("January cash receipt via Fast Class Action", () => {
     vi.setSystemTime(at("20:45:00.001"))
     await expectResponse(post(), 200, { ok: true })
     await expect(getSpecialClassAvailability(new Date(), event)).resolves.toEqual({ remaining: 0, soldOut: true })
+    expect(retrieve).not.toHaveBeenCalled()
+  })
+
+  it.each([["stripe-student", "pending", errors.soldOut], [student.id, "pending", errors.duplicate],
+    ["stripe-student", "expired", errors.soldOut]])("protects the last spot paid just before expiry by %s (%s locally)", async (userId, status, message) => {
+    lastStripeSpot(userId, status)
+    retrieve.mockImplementationOnce(async () => {
+      expect(db.$transaction).not.toHaveBeenCalled()
+      return { ...session, status: "complete", payment_status: "paid", payment_intent: { status: "succeeded", created: at("21:19:59").getTime() / 1000 } }
+    })
+    await rejectWithoutChanges(409, message)
+    expect(retrieve).toHaveBeenCalledOnce()
+  })
+
+  it.each(["unavailable", "open", "processing", "wrong event"])("keeps the last Stripe spot when payment is unresolved: %s", async kind => {
+    lastStripeSpot()
+    if (kind !== "unavailable") retrieve.mockResolvedValueOnce({ ...session, status: kind === "open" ? "open" : "expired", payment_status: "unpaid",
+      metadata: kind === "wrong event" ? {} : session.metadata, payment_intent: kind === "processing" ? { status: "processing" } : null })
+    await rejectWithoutChanges(409, errors.soldOut)
+    expect(retrieve).toHaveBeenCalledOnce()
+  })
+
+  it("fills the last seat after Stripe confirms expiry without payment, ignoring August", async () => {
+    lastStripeSpot()
+    seed("pending", "august", at("20:50:00"), "special-salsa-calena-2026-08-30").stripeCheckoutSessionId = "cs_august"
+    retrieve.mockResolvedValueOnce({ ...session, status: "expired", payment_status: "unpaid", payment_intent: null })
+    await expectResponse(post(), 200, { ok: true })
+    expect(retrieve.mock.calls.map(([id]) => id)).toEqual(["cs_january"])
+    await expect(getSpecialClassAvailability(new Date(), event)).resolves.toEqual({ remaining: 0, soldOut: true })
+  })
+
+  it("rechecks new Stripe linkage on retry and discards a tentative receipt", async () => {
+    const hold = lastStripeSpot()
+    hold.stripeCheckoutSessionId = null
+    const previous = structuredClone(state)
+    beforeCommit = async () => { hold.stripeCheckoutSessionId = "cs_january"; revision++ }
+    await expectResponse(post(), 409, { error: errors.soldOut })
+    previous.purchases.at(-1)!.stripeCheckoutSessionId = "cs_january"
+    expect(state).toEqual(previous)
+    expect(db.$transaction).toHaveBeenCalledTimes(2)
+    expect(retrieve).not.toHaveBeenCalled()
+  })
+
+  it("takes cash from a student whose own online checkout passed its 3 minutes", async () => {
+    const hold = stripeHold(student.id, "20:42:00")
+    const other = stripeHold("other-student", "20:42:00")
+    expire.mockResolvedValueOnce({})
+    retrieve.mockImplementation(closedSession)
+    await expectResponse(post(), 200, { ok: true })
+    expect(expire.mock.calls).toEqual([[hold.stripeCheckoutSessionId]])
+    expect(state.purchases.map(({ userId, status }) => [userId, status])).toEqual([[student.id, "failed"], [other.userId, "pending"], [student.id, "paid"]])
+  })
+
+  it("takes cash after the student's card was declined online", async () => {
+    stripeHold(student.id, "20:30:00")
+    expire.mockResolvedValueOnce({})
+    retrieve.mockImplementation(async (id: string) => ({ ...await closedSession(id),
+      payment_intent: { id: "pi_declined", status: "requires_payment_method", amount_received: 0 } }))
+    await expectResponse(post(), 200, { ok: true })
+  })
+
+  it("still finds the last spot when online buyers reserve while Stripe answers", async () => {
+    for (let i = 0; i < 30; i++) seed("paid")
+    stripeHold(student.id, "20:00:00", "failed")
+    for (let i = 0; i < 8; i++) stripeHold(`abandoned_${i}`, "20:00:00", "failed")
+    retrieve.mockImplementationOnce(async (id: string) => {
+      stripeHold("new-buyer-1", "20:45:00"); stripeHold("new-buyer-2", "20:45:00")
+      revision++
+      return closedSession(id)
+    }).mockImplementation(closedSession)
+    await expectResponse(post(), 200, { ok: true })
+  })
+
+  it("does not close the student's online checkout during its 3 minutes", async () => {
+    stripeHold(student.id, "20:42:00.001")
+    await rejectWithoutChanges(409, errors.duplicate)
+    expect(expire).not.toHaveBeenCalled()
+  })
+
+  it("frees one abandoned online spot when the class is full", async () => {
+    for (let i = 0; i < 37; i++) seed("paid")
+    stripeHold("oldest", "20:35:00")
+    stripeHold("abandoned", "20:40:00")
+    stripeHold("paying-now", "20:44:00")
+    expire.mockResolvedValueOnce({})
+    retrieve.mockImplementation(closedSession)
+    await expectResponse(post(), 200, { ok: true })
+    expect(expire.mock.calls).toEqual([["cs_oldest"]])
+    expect(state.purchases.filter(row => ["paid", "pending"].includes(row.status))).toHaveLength(40)
+  })
+
+  it("keeps a full class full when the abandoned checkout was paid at the last moment", async () => {
+    for (let i = 0; i < 39; i++) seed("paid")
+    stripeHold("late-payer", "20:35:00")
+    retrieve.mockResolvedValue({ id: "cs_late-payer", status: "complete", payment_status: "paid" })
+    await rejectWithoutChanges(409, errors.soldOut)
+    expect(expire).toHaveBeenCalledOnce()
+  })
+
+  it("does not depend on Stripe for other students while there is room", async () => {
+    for (let i = 0; i < 30; i++) stripeHold(`abandoned_${i}`, "20:00:00", "failed")
+    await expectResponse(post(), 200, { ok: true })
+    expect(retrieve).not.toHaveBeenCalled()
+  })
+
+  it("checks many abandoned checkouts in small groups when they could fill the class", async () => {
+    for (let i = 0; i < 90; i++) stripeHold(`abandoned_${i}`, "20:00:00", "failed")
+    let open = 0, most = 0
+    retrieve.mockImplementation(async (id: string) => {
+      most = Math.max(most, ++open)
+      await Promise.resolve()
+      open--
+      return closedSession(id)
+    })
+    await expectResponse(post(), 200, { ok: true })
+    expect(retrieve).toHaveBeenCalledTimes(90)
+    expect(most).toBeLessThanOrEqual(20)
   })
 
   it("links unlinked attendance and refuses to overwrite a conflicting link", async () => {
