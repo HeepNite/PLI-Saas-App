@@ -23,6 +23,7 @@ import {
   syncStaffAccountFromClerkUser,
 } from "@/lib/security/staff-account-sync"
 import { asObject } from "@/lib/shared"
+import { clearStaffUsersCache } from "../staff-users-cache"
 
 export const runtime = "nodejs"
 
@@ -112,6 +113,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
       nextCategory: nextState.category,
       metadata: { via: "staff/users/[userId] PATCH" },
     })
+    clearStaffUsersCache()
 
     return NextResponse.json({
       user: {
@@ -144,6 +146,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
       nextCategory: nextState.category,
       metadata: { via: "staff/users/[userId] PATCH" },
     })
+    clearStaffUsersCache()
 
     return NextResponse.json({
       user: {
@@ -270,11 +273,24 @@ export async function DELETE(req: Request, context: { params: Promise<{ userId: 
 
   const client = await clerkClient()
   const current = await client.users.getUser(userId)
+  if (authResult.role !== "owner" && extractStaffRoleFromUserMetadata(current) === "owner") {
+    return NextResponse.json({ error: "Admins cannot manage Owner users." }, { status: 403 })
+  }
+
   const previousState = extractStaffRoleSnapshot(current)
   const withoutRole = removeStaffRolesFromMetadata(current.publicMetadata)
+  const withoutCategory = removeStaffCategoryFromMetadata(withoutRole)
   const updated = await client.users.updateUserMetadata(userId, {
-    publicMetadata: removeStaffCategoryFromMetadata(withoutRole),
+    publicMetadata: applyStaffSubCategoryToMetadata(withoutCategory, null),
   })
+  // A role can also live in private/unsafe metadata, which this route does not modify.
+  if (extractStaffRoleFromUserMetadata(updated)) {
+    return NextResponse.json(
+      { error: "Staff role is still set on this user. Remove it in Clerk." },
+      { status: 409 }
+    )
+  }
+
   const nextState = extractStaffRoleSnapshot(updated)
   await syncStaffAccountFromClerkUser(updated, { source: "staff_users_delete", allowWithoutRole: true })
   await createStaffRoleAudit({
@@ -288,6 +304,7 @@ export async function DELETE(req: Request, context: { params: Promise<{ userId: 
     nextCategory: nextState.category,
     metadata: { via: "staff/users/[userId] DELETE" },
   })
+  clearStaffUsersCache()
 
   return NextResponse.json({
     ok: true,
