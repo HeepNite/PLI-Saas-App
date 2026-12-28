@@ -210,6 +210,7 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: 
         date: event.localDate,
         time: event.localTime,
         serviceId: event.checkoutKind,
+        ...(isMusicalidad ? { bookingEmailSource: "public_booking" } : {}),
         userId: identity.clerkUserId,
         participants: "1",
         name: identity.name,
