@@ -70,6 +70,8 @@ export async function POST(req: Request) {
     }
 
     const now = new Date()
+    const [classHour, classMinute] = context.time.split(":").map(Number)
+    const classTimeMinutes = classHour * 60 + classMinute
 
     // ─── Resolve user ────────────────────────────────────────
     const client = await clerkClient()
@@ -270,7 +272,7 @@ export async function POST(req: Request) {
         userId: dbUser.id,
         linkedFromCourseSlug: context.courseSlug,
         todayJsWeekday: now.getDay(),
-        courseTimeMinutes: context.startsAt.getHours() * 60 + context.startsAt.getMinutes(),
+        courseTimeMinutes: classTimeMinutes,
         now,
       })
 
@@ -384,7 +386,7 @@ export async function POST(req: Request) {
         userId: dbUser.id,
         linkedFromCourseSlug: context.courseSlug,
         todayJsWeekday: now.getDay(),
-        courseTimeMinutes: context.startsAt.getHours() * 60 + context.startsAt.getMinutes(),
+        courseTimeMinutes: classTimeMinutes,
         now,
       })
 

@@ -2,6 +2,7 @@ import type { AttendanceEvent, AttendanceSummary } from "@/components/front/staf
 import type { PaymentEvent } from "@/components/front/staff/PaymentHistoryTimeline"
 import { isCompletedAttendanceStatus, isDirectPaidClassEvidence } from "./paymentState"
 import { resolveHistoryDateIso } from "./staffAdminFormatters"
+import { getTimeKeyInTimeZone } from "@/lib/class-schedule"
 
 type PaymentChannel = "cash" | "card" | "unknown" | "package_credit"
 type PurchaseCategory = "package" | "dropin" | "other"
@@ -161,10 +162,11 @@ export function transformPaymentRowsToAttendance(
       if (!row.checkInAt) return row.classTime || "00:00"
       const parsed = new Date(row.checkInAt)
       if (Number.isNaN(parsed.getTime())) return row.classTime || "00:00"
-      // Bookings store the class start (New York wall clock written as UTC) as the check-in time;
-      // that is not a real arrival, so show the class time instead of shifting it by the browser's zone.
-      const storedClassStart = `${String(parsed.getUTCHours()).padStart(2, "0")}:${String(parsed.getUTCMinutes()).padStart(2, "0")}`
-      if (row.classTime && storedClassStart === row.classTime) return row.classTime
+      // Bookings store the class start as the check-in time; that is not a real arrival, so show the
+      // class time instead of shifting it by the browser's zone. Legacy rows hold the New York wall
+      // clock written as UTC.
+      const legacyClassStart = `${String(parsed.getUTCHours()).padStart(2, "0")}:${String(parsed.getUTCMinutes()).padStart(2, "0")}`
+      if (row.classTime && [getTimeKeyInTimeZone(parsed), legacyClassStart].includes(row.classTime)) return row.classTime
       const hours = String(parsed.getHours()).padStart(2, "0")
       const minutes = String(parsed.getMinutes()).padStart(2, "0")
       return `${hours}:${minutes}`

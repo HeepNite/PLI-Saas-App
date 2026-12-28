@@ -62,6 +62,15 @@ describe("staff schedule route", () => {
     expect(firstDayEvents[0].courseSlug).toBe("salsa-femenina-matutina")
   })
 
+  it("bounds the month by New York midnight so late classes on the last day stay in it", async () => {
+    const { GET } = await import("@/app/api/staff/schedule/route")
+    await GET(new Request("http://localhost/api/staff/schedule?month=2026-12"))
+    expect(mockPrisma.attendance.findMany.mock.calls[0][0].where.session.startsAt).toEqual({
+      gte: new Date("2026-12-01T05:00:00.000Z"),
+      lt: new Date("2027-01-01T05:00:00.000Z"),
+    })
+  })
+
   it("falls back to current UTC month when month param is invalid", async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-02-15T12:00:00.000Z"))

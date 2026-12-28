@@ -40,7 +40,8 @@ vi.mock("@/lib/security/rate-limit", () => ({
   consumeRateLimit: vi.fn(() => ({ ok: true })),
   getClientIp: vi.fn(() => "127.0.0.1"),
 }))
-vi.mock("@/lib/class-schedule", () => ({
+vi.mock("@/lib/class-schedule", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/class-schedule")>()),
   buildSessionStartsAt: vi.fn(() => new Date("2026-05-07T02:00:00.000Z")),
 }))
 vi.mock("@/lib/packages", () => ({

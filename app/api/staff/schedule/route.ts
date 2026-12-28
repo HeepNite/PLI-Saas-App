@@ -3,6 +3,7 @@ import { authorizeStaffPortalRequest } from "@/lib/security/staff-portal-auth"
 import { withStaffGuard } from "@/lib/security/with-staff-guard"
 import { prisma } from "@/lib/prisma"
 import { ACTIVE_ATTENDANCE_STATUSES } from "@/lib/attendance-constants"
+import { buildSessionStartsAt } from "@/lib/class-schedule"
 
 export const runtime = "nodejs"
 
@@ -46,6 +47,11 @@ const parseMonthParam = (value: string | null) => {
   return { year, month }
 }
 
+const getMonthStartInNY = (year: number, month: number) => {
+  const firstDay = new Date(Date.UTC(year, month - 1, 1))
+  return buildSessionStartsAt(firstDay.toISOString().slice(0, 10), "00:00") ?? firstDay
+}
+
 export async function GET(req: Request) {
   const guard = await withStaffGuard(req, {
     rateLimit: { scope: "staff:schedule:get", limit: 120, windowMs: 60_000 },
@@ -55,8 +61,8 @@ export async function GET(req: Request) {
 
   const requestUrl = new URL(req.url)
   const { year, month } = parseMonthParam(requestUrl.searchParams.get("month"))
-  const monthStart = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0))
-  const nextMonthStart = new Date(Date.UTC(year, month, 1, 0, 0, 0))
+  const monthStart = getMonthStartInNY(year, month)
+  const nextMonthStart = getMonthStartInNY(year, month + 1)
 
   const attendances = await prisma.attendance.findMany({
     where: {

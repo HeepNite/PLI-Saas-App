@@ -9,6 +9,7 @@ import { authorizeStaffPortalSectionRequest } from "@/lib/security/staff-portal-
 import { getClientIp } from "@/lib/security/rate-limit"
 import { withStaffGuard } from "@/lib/security/with-staff-guard"
 import { asObject as asObjectShared, asText } from "@/lib/shared"
+import { getDateKeyInTimeZone, getTimeKeyInTimeZone } from "@/lib/class-schedule"
 import {
   isVerifyCardAttempt,
   normalizePaymentChannel,
@@ -351,8 +352,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ purchaseI
           packageId: synced.packageId,
           packagePurchaseId: synced.id,
           source: "staff_created_student_cash_package",
-          date: attendance.session.startsAt.toISOString().slice(0, 10),
-          time: attendance.session.startsAt.toISOString().slice(11, 16),
+          date: getDateKeyInTimeZone(attendance.session.startsAt),
+          time: getTimeKeyInTimeZone(attendance.session.startsAt),
         })
       }
 
