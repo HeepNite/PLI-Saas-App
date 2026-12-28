@@ -20,6 +20,7 @@ import {
   VERIFY_COLLECTED_THEN_CARD_SUCCEEDED,
 } from "@/lib/stripe-failure"
 import { syncScheduledAttendanceFromPurchase } from "@/lib/bookings"
+import { recoverPaidBookingEmail, scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
 import { awardPointsFromRule } from "@/lib/points/service"
 import { POINTS_RULE_KEYS } from "@/lib/points/constants"
 import { normalizePhone } from "@/lib/shared"
@@ -318,7 +319,9 @@ interface ProcessPaidEventParams {
   settledAt: Date
 }
 
-async function processPaidStripeEvent(params: ProcessPaidEventParams) {
+type PaidEventOutcome = "manual_resolution" | (() => Promise<void>) | void
+
+async function processPaidStripeEvent(params: ProcessPaidEventParams): Promise<PaidEventOutcome> {
   const {
     eventId,
     upsertWhere,
@@ -505,7 +508,14 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
     })
     await touchStripeWebhookEventHeartbeat(eventId)
 
-    await syncScheduledAttendanceFromPurchase({
+    // Use the signed event marker, not merged purchase metadata. Guests have a
+    // signed guest marker and still must own the resolved Purchase.
+    const publicBookingOwner = meta.bookingEmailSource === "public_booking" && purchase.userId === user.id &&
+      (meta.userId === "guest" || (Boolean(meta.userId) && meta.userId === user.clerkId))
+    const recipient = purchase.email ?? user.email
+    const publicBookingEmail = publicBookingOwner && recipient
+      ? { recipient, ...(user.name ? { recipientName: user.name } : {}) } : undefined
+    const primaryBooking = await syncScheduledAttendanceFromPurchase({
       userId: user.id,
       purchaseId: purchase.id,
       courseSlug,
@@ -522,13 +532,15 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
         hasPackagePurchase: Boolean(packagePurchase?.id),
       }),
       source,
+      ...(publicBookingEmail ? { publicBookingEmail } : {}),
     })
     // A refund recorded while the class was being booked could not see that booking.
     if (musicalidadSessionId) await releaseBookingIfRefunded(musicalidadSessionId)
     await touchStripeWebhookEventHeartbeat(eventId)
 
+    let consecutiveBooking: Awaited<ReturnType<typeof syncScheduledAttendanceFromPurchase>> | undefined
     if (split.hasConsecutiveSplit && consecutivePurchase?.id) {
-      await syncScheduledAttendanceFromPurchase({
+      consecutiveBooking = await syncScheduledAttendanceFromPurchase({
         userId: user.id,
         purchaseId: consecutivePurchase.id,
         courseSlug: split.consecutiveCourseSlug as string,
@@ -544,6 +556,7 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
           hasPackagePurchase: false,
         }),
         source,
+        ...(publicBookingEmail ? { publicBookingEmail } : {}),
       })
       await touchStripeWebhookEventHeartbeat(eventId)
     }
@@ -577,10 +590,29 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams) {
         console.warn("Failed to increment day-of-week purchase counter", { userId: user.id, date: meta.date, err })
       }
     }
+
+    // First delivery still acknowledges successful fulfillment even if mail fails.
+    if (publicBookingOwner) return () => enqueuePaidBookingEmails(
+      [primaryBooking, consecutiveBooking],
+      (booking) => booking?.attendance.userId === user.id ? booking.attendance : null,
+    ).catch(() => { console.warn("booking_email_paid_enqueue_failed") })
   }
 }
 
-type PaidEventOutcome = "manual_resolution" | void
+type PaidBookingEmailRow = Parameters<typeof recoverPaidBookingEmail>[1]
+
+async function enqueuePaidBookingEmails<T>(bookings: readonly T[], readAttendance: (booking: T) => PaidBookingEmailRow | Promise<PaidBookingEmailRow>) {
+  let failed = false
+  for (const booking of bookings) {
+    try {
+      if (await recoverPaidBookingEmail(prisma, await readAttendance(booking))) scheduleBookingEmailDispatch(prisma)
+    } catch {
+      // A failed lookup or enqueue must not prevent recovery of the other class.
+      failed = true
+    }
+  }
+  if (failed) throw new Error("booking_email_paid_enqueue_failed")
+}
 
 const SETTLED_PURCHASE_STATUSES = [...SUCCESSFUL_PURCHASE_STATUSES, PURCHASE_STATUS.REFUNDED]
 
@@ -664,7 +696,7 @@ async function handleCheckoutSession(session: Stripe.Checkout.Session, eventId: 
     return recordCollectedAtDeskManualResolution(eventId, existingPurchase.id)
   }
 
-  await processPaidStripeEvent({
+  return processPaidStripeEvent({
     eventId,
     upsertWhere: { stripeCheckoutSessionId: session.id },
     upsertCreateIds: {
@@ -737,7 +769,7 @@ async function handlePaymentIntent(intent: Stripe.PaymentIntent, eventId: string
     select: { metadata: true },
   })
 
-  await processPaidStripeEvent({
+  return processPaidStripeEvent({
     eventId,
     upsertWhere: { stripePaymentIntentId: intent.id },
     upsertCreateIds: { stripePaymentIntentId: intent.id },
@@ -1406,6 +1438,15 @@ export async function POST(req: Request) {
   if (outcome === "manual_resolution") return NextResponse.json({ received: true })
 
   await markEventCompletedWithRetry(event.id, event.type)
+
+  if (outcome) {
+    try {
+      await outcome()
+    } catch {
+      // Mail recovery is independent of the completed Stripe claim.
+      console.warn("booking_email_paid_enqueue_failed")
+    }
+  }
 
   return NextResponse.json({ received: true })
 }
