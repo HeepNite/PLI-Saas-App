@@ -560,6 +560,27 @@ describe("StaffStudentsBoardPanel", () => {
     expect(node.textContent).not.toContain("Previous")
   })
 
+  it("offers the school cash receipt only in the authorized Students view", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-10T20:45:00Z"))
+    const props = createProps({
+      cards: {
+        ...createProps().cards,
+        currentCategory: "front_desk",
+        displayedStudentCards: [createProfileCard()],
+        filteredStudentCardsCount: 1,
+      },
+    })
+    const node = await renderPanel(props)
+    const action = 'button[aria-label="Record $30 cash for Test Student"]'
+    expect(node.querySelector(action)).not.toBeNull()
+    expect(node.querySelector('button[aria-label="Fast Pay for Test Student"]')).not.toBeNull()
+
+    await act(async () => {
+      root!.render(<StaffStudentsBoardPanel {...props} isStudentsView={false} />)
+    })
+    expect(node.querySelector(action)).toBeNull()
+  })
+
   it("shows Fast Pay and no PIN control for profile cards without package credit", async () => {
     const node = await renderPanel(
       createProps({

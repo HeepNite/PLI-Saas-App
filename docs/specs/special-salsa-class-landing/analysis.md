@@ -94,7 +94,7 @@ Implement the resolved fixed-event configuration and concurrency policy first, u
 
 ## January addendum — Production reuse and compatibility gaps
 
-- The production reservation service, Checkout route, signed webhook, and booking persistence read August-specific identity or facts. Pass the selected event through those existing boundaries; changing August constants would risk affecting August purchases and capacity.
-- Reuse the existing August landing/dialog and confirmation/calendar rendering with January facts. The calendar generator currently embeds the August event, and the January flyer is not yet present at the agreed path. Wiring and asset delivery are separate from the config-only change.
-- Manual refund reconciliation remains unproven for January: the existing webhook reversal handling is scoped to a different purchase flow. Check whether existing staff reconciliation can mark the correct January purchase refunded and release its seat only on confirmation.
-- School cash is a compatibility check on existing staff operations: verify any January cash recorded at school is reflected correctly in event capacity without introducing a cash presale. Neither check authorizes operational changes.
+- T19 reused the reservation, Checkout, signed webhook, booking, and public rendering boundaries. Keep January identity separate so the operations below cannot affect August.
+- T23 entry point: `/staff/portal?nav=students` → Students board → student card → `FastClassActionControls` (`Fast Pay` / `Fast Sign`) → `POST /api/staff/students/fast-class-action`. The API infers the current terminal class; `Fast Pay` creates check-in and pending cash, not a settled receipt for the fixed January event.
+- `Mark paid` via `/api/staff/payments/bulk` settles existing rows. Its attendance-only branch requires an existing attendance and catalog drop-in price, and locks that attendance, not the January inventory. Do not assume an unlinked attendance exists before payment.
+- Before T23 rollout, agree on how the desk hands cash back if the last spot is lost after collecting it, and how it corrects a receipt recorded for the wrong student: `Mark pending` leaves the check-in in place.
