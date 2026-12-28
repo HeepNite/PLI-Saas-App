@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import {
   SPECIAL_SALSA_CLASS,
@@ -18,8 +19,8 @@ type PurchaseRecord = {
   metadata?: unknown
 }
 
-type TransactionClient = {
-  classSession: { upsert: (input: unknown) => Promise<unknown> }
+type SpecialClassSessionClient = { classSession: Pick<Prisma.TransactionClient["classSession"], "upsert"> }
+type TransactionClient = SpecialClassSessionClient & {
   purchase: {
     findUnique: (input: unknown) => Promise<PurchaseRecord | null>
     findFirst: (input: unknown) => Promise<PurchaseRecord | null>
@@ -78,6 +79,34 @@ const isRetryableReservationConflict = (error: unknown) => {
   return code === "P2002" || code === "P2034"
 }
 
+export async function runSpecialClassSerializableTransaction<T>(
+  runAttempt: (options: { isolationLevel: "Serializable" }) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; attempt <= MAX_SERIALIZABLE_ATTEMPTS; attempt += 1) {
+    try {
+      return await runAttempt({ isolationLevel: "Serializable" })
+    } catch (error) {
+      if (!isRetryableReservationConflict(error) || attempt === MAX_SERIALIZABLE_ATTEMPTS) throw error
+    }
+  }
+  throw new Error("Unable to admit special class reservation")
+}
+
+/** Spots that nobody else may take: settled purchases, plus every hold whose Stripe checkout can still be paid. */
+export const buildSpecialClassInventoryWhere = (event: SalsaEvent, now: Date) => ({
+  courseSlug: event.courseSlug,
+  OR: [
+    { status: { in: SUCCESSFUL_STATUSES } },
+    { status: "pending", createdAt: { gt: getSpecialClassHoldCutoff(now) } },
+  ],
+})
+
+export const upsertSpecialClassSession = (tx: SpecialClassSessionClient, event: SalsaEvent) => {
+  const slot = { courseSlug: event.courseSlug, startsAt: event.startsAt }
+  const details = { title: event.title, durationMinutes: event.durationMinutes, capacity: event.capacity, location: event.address }
+  return tx.classSession.upsert({ where: { courseSlug_startsAt: slot }, update: details, create: { ...slot, ...details } })
+}
+
 const readHoldExpiresAt = (purchase: PurchaseRecord) => {
   if (!purchase.metadata || typeof purchase.metadata !== "object" || Array.isArray(purchase.metadata)) return null
   const metadata = purchase.metadata as Record<string, unknown>
@@ -108,31 +137,9 @@ export async function admitSpecialClassReservation(
   }
   const holdCreatedAt = getSpecialClassHoldCreatedAt(holdExpiresAt)
 
-  for (let attempt = 1; attempt <= MAX_SERIALIZABLE_ATTEMPTS; attempt += 1) {
-    try {
-      return await db.$transaction(async (tx) => {
-        if (!admissionClosed()) await tx.classSession.upsert({
-          where: {
-            courseSlug_startsAt: {
-              courseSlug: event.courseSlug,
-              startsAt: event.startsAt,
-            },
-          },
-          update: {
-            title: event.title,
-            durationMinutes: event.durationMinutes,
-            capacity: event.capacity,
-            location: event.address,
-          },
-          create: {
-            courseSlug: event.courseSlug,
-            title: event.title,
-            startsAt: event.startsAt,
-            durationMinutes: event.durationMinutes,
-            capacity: event.capacity,
-            location: event.address,
-          },
-        })
+  return runSpecialClassSerializableTransaction<ReservationResult>((options) => db.$transaction(
+      async (tx) => {
+        if (!admissionClosed()) await upsertSpecialClassSession(tx, event)
 
         const sameAttempt = await tx.purchase.findUnique({ where: { idempotencyKey } })
         if (sameAttempt) {
@@ -166,14 +173,7 @@ export async function admitSpecialClassReservation(
         if (admissionClosed()) return { ok: false, code: "CHECKOUT_CLOSED" }
 
         const existingReservation = await tx.purchase.findFirst({
-          where: {
-            userId: input.dbUserId,
-            courseSlug: event.courseSlug,
-            OR: [
-              { status: { in: SUCCESSFUL_STATUSES } },
-              { status: "pending", createdAt: { gt: getSpecialClassHoldCutoff(now) } },
-            ],
-          },
+          where: { userId: input.dbUserId, ...buildSpecialClassInventoryWhere(event, now) },
           orderBy: { createdAt: "desc" },
         })
         if (admissionClosed()) return { ok: false, code: "CHECKOUT_CLOSED" }
@@ -183,15 +183,7 @@ export async function admitSpecialClassReservation(
             : { ok: false, code: "CHECKOUT_IN_PROGRESS" }
         }
 
-        const countedSpots = await tx.purchase.count({
-          where: {
-            courseSlug: event.courseSlug,
-            OR: [
-              { status: { in: SUCCESSFUL_STATUSES } },
-              { status: "pending", createdAt: { gt: getSpecialClassHoldCutoff(now) } },
-            ],
-          },
-        })
+        const countedSpots = await tx.purchase.count({ where: buildSpecialClassInventoryWhere(event, now) })
         if (admissionClosed()) return { ok: false, code: "CHECKOUT_CLOSED" }
         if (countedSpots >= event.capacity) return { ok: false, code: "SOLD_OUT" }
 
@@ -219,12 +211,9 @@ export async function admitSpecialClassReservation(
           },
         })
         return { ok: true, kind: "created", purchase, idempotencyKey, holdExpiresAt }
-      }, { isolationLevel: "Serializable" })
-    } catch (error) {
-      if (!isRetryableReservationConflict(error) || attempt === MAX_SERIALIZABLE_ATTEMPTS) throw error
-    }
-  }
-  throw new Error("Unable to admit special class reservation")
+      },
+      options,
+    ))
 }
 
 export const updateSpecialClassPurchaseSession = (purchaseId: string, sessionId: string) =>

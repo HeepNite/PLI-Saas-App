@@ -24,6 +24,7 @@ import {
   preserveSpecialClassHold,
   updateSpecialClassPurchaseSession,
 } from "@/lib/checkout/special-class-reservation"
+import { closeLapsedSeatHold } from "@/lib/checkout/special-class-seat-release"
 import {
   SPECIAL_SALSA_CLASS,
   getSpecialClassHoldExpiresAt,
@@ -75,19 +76,6 @@ const specialCheckoutError = (code: string) => {
   return NextResponse.json({ error: resolved.error, code }, { status: resolved.status })
 }
 
-const closeLapsedCheckout = async (hold: { id: string; stripeCheckoutSessionId: string | null }) => {
-  const sessionId = hold.stripeCheckoutSessionId!
-  try {
-    await stripe!.checkout.sessions.expire(sessionId)
-  } catch {
-    // An earlier request may have closed it. If it was paid, or Stripe does not answer, the spot stays taken.
-    const session = await stripe!.checkout.sessions.retrieve(sessionId).catch(() => null)
-    if (session?.status !== "expired") return false
-  }
-  await failSpecialClassHold(hold.id)
-  return true
-}
-
 const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: SalsaEvent) => {
   const attemptId = typeof body.attemptId === "string" ? body.attemptId.trim() : ""
   const name = typeof body.name === "string" ? body.name : ""
@@ -132,7 +120,7 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: 
   if (isMusicalidad && !admission.ok && (admission.code === "SOLD_OUT" || admission.code === "CHECKOUT_IN_PROGRESS")) {
     const lapsedHolds = await findLapsedSeatHolds(admission.code === "CHECKOUT_IN_PROGRESS" ? { userId: identity.dbUserId } : {})
     for (const hold of lapsedHolds) {
-      if (!await closeLapsedCheckout(hold)) continue
+      if (!await closeLapsedSeatHold(stripe!, hold)) continue
       admission = await admit()
       if (admission.ok) break
     }
