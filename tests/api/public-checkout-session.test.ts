@@ -76,6 +76,7 @@ describe("public checkout session route", () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
   })
 
   it("applies an eligible delivered-Heritage promotion through the trusted public wrapper", async () => {
@@ -96,6 +97,42 @@ describe("public checkout session route", () => {
         heritagePinSource: "public_booking",
       }),
     }))
+  })
+
+  it("marks only the trusted public hosted checkout for later booking email, even with delivery disabled", async () => {
+    vi.stubEnv("BOOKING_EMAIL_ENABLED", "false")
+    const { POST } = await import("@/app/api/public/checkout/session/route")
+    const response = await POST(new Request("http://localhost/api/public/checkout/session", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ heritagePinCountryCode: "MX", bookingEmailSource: "forged", phone: "+525512345678" }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      url: "https://stripe.test/session", sessionId: "cs_test_123", expiresAt: "2026-04-12T01:40:00.000Z",
+    })
+    expect(mockCreateCheckoutSession).toHaveBeenCalledTimes(1)
+    const metadata = mockCreateCheckoutSession.mock.calls[0][0].metadata
+    expect(metadata.bookingEmailSource).toBe("public_booking")
+    expect(metadata.flowContext).toBe("external_web")
+  })
+
+  it.each([
+    { checkIn: { photoContext: "kiosk_terminal" }, source: undefined },
+    // The shareable booking page pays by card with exactly this payload.
+    { checkIn: { photoContext: "qr_phone", checkInBooking: true }, source: "public_booking" },
+  ])("marks hosted checkout for booking email only outside the kiosk ($checkIn.photoContext)", async ({ checkIn, source }) => {
+    const { POST } = await import("@/app/api/public/checkout/session/route")
+    const response = await POST(new Request("http://localhost/api/public/checkout/session", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...checkIn, heritagePinCountryCode: "MX", phone: "+525512345678" }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mockCreateCheckoutSession).toHaveBeenCalledTimes(1)
+    const metadata = mockCreateCheckoutSession.mock.calls[0][0].metadata
+    expect(metadata).toMatchObject({ flowContext: checkIn.photoContext, paymentSurface: "hosted_checkout" })
+    expect(metadata.bookingEmailSource).toBe(source)
   })
 
   it("does not grant a Heritage pin after the acquisition window closes", async () => {

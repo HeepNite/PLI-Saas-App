@@ -5,6 +5,7 @@ import { reservePackageCreditForAttendanceTx } from "@/lib/packages"
 import { ATTENDANCE_STATUS } from "@/lib/attendance-constants"
 import { SPECIAL_SALSA_CLASS } from "@/lib/special-salsa-class/config"
 import { SALSA_MUSICALIDAD } from "@/lib/special-salsa-class/musicalidad"
+import { snapshotPaidBookingEmail } from "@/lib/booking-email/paid-booking"
 
 const FIXED_SALSA_EVENTS = [SPECIAL_SALSA_CLASS, SALSA_MUSICALIDAD]
 const DEFAULT_DURATION_MINUTES = 60
@@ -24,6 +25,8 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
   packagePurchaseId?: string | null
   preferredStatus?: "scheduled" | "checked_in" | "checked_in_no_package"
   source?: string
+  /** Only supplied by callers that proved the public booking and its owner. */
+  publicBookingEmail?: { recipient: string; recipientName?: string; upcomingOnly?: boolean }
 }) => {
   const fixedEvent = FIXED_SALSA_EVENTS.find(event => event.courseSlug === input.courseSlug)
   const date = input.date?.trim()
@@ -125,6 +128,10 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
     })
 
     if (!attendance) {
+      const email = input.publicBookingEmail
+      const bookingEmailIntent = email && (!email.upcomingOnly || session.startsAt.getTime() > Date.now())
+        ? snapshotPaidBookingEmail(email.recipient, session, email.recipientName)
+        : undefined
       attendance = await tx.attendance.create({
         data: {
           userId: input.userId,
@@ -134,6 +141,7 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
           metadata: {
             source,
             purchaseId: input.purchaseId,
+            ...(bookingEmailIntent ? { bookingEmailIntent } : {}),
           },
         },
       })
