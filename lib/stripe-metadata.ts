@@ -45,6 +45,9 @@ export const pickStripeMetadata = (metadata?: Stripe.Metadata | null) => ({
   consecutiveLinkedCourseTime: normalize(metadata?.consecutiveLinkedCourseTime),
   flowContext: normalize(metadata?.flowContext),
   paymentSurface: normalize(metadata?.paymentSurface),
+  ...(normalize(metadata?.bookingEmailSource)
+    ? { bookingEmailSource: normalize(metadata?.bookingEmailSource) }
+    : {}),
 })
 
 export type StripeMetadata = ReturnType<typeof pickStripeMetadata>

@@ -199,6 +199,26 @@ describe("checkout intent route", () => {
     expect(mockCreatePaymentIntent).toHaveBeenCalledTimes(1)
   })
 
+  it("does not accept a forged email source through the generic payment intent", async () => {
+    const { POST } = await import("@/app/api/checkout/intent/route")
+    const response = await POST(new Request("http://localhost/api/checkout/intent?bookingEmailSource=public_booking", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-booking-email-source": "public_booking" },
+      body: JSON.stringify({ bookingEmailSource: "public_booking", bookingSource: "public_booking", metadata: { bookingEmailSource: "public_booking" }, checkInBooking: true }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      clientSecret: "pi_secret_123",
+      account: { clerkUserId: "user_123", created: false, requiresSignIn: false, hasAvatar: false },
+    })
+    expect(mockCreatePaymentIntent).toHaveBeenCalledTimes(1)
+    const args = mockCreatePaymentIntent.mock.calls[0][0]
+    expect(args.metadata).not.toHaveProperty("bookingEmailSource")
+    expect(args.metadata).not.toHaveProperty("bookingSource")
+    expect(args.metadata).not.toHaveProperty("paymentSurface")
+  })
+
   it("does not grant promotion authority to a direct intent request that claims public booking", async () => {
     mockValidate.mockReturnValueOnce({
       courseSlug: "bachata-beginners", courseTitle: "Bachata Beginners", amountInt: 2000, currency: "usd",
@@ -614,6 +634,8 @@ describe("checkout intent route", () => {
       }),
       fulfillmentMetadata: expect.objectContaining({ courseSlug: "salsa-femenina-matutina", userId: "user_123" }),
     }))
+    expect(mockCreateOrReuseNativePreparedPurchase.mock.calls[0][0].fulfillmentMetadata)
+      .not.toHaveProperty("bookingEmailSource")
     expect(mockIssuePreparedNativePurchase).toHaveBeenCalledWith({
       purchaseId: "purchase_1", terminalId: "terminal_1", sessionId: "terminal_session_1",
     })
