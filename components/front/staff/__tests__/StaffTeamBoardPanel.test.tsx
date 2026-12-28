@@ -286,7 +286,8 @@ describe("StaffTeamBoardPanel", () => {
     expect(onPermissionDenied).toHaveBeenCalledTimes(1)
   })
 
-  it("invokes runAction for lock/ban toggles and revokeStaff for Remove", async () => {
+  it("invokes runAction for lock/ban toggles and revokeStaff for Make student", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true)
     const runAction = vi.fn()
     const revokeStaff = vi.fn()
     const node = await renderPanel(
@@ -303,7 +304,7 @@ describe("StaffTeamBoardPanel", () => {
     const buttons = Array.from(node.querySelectorAll("button"))
     const lockButton = buttons.find((button) => button.textContent?.trim() === "Lock") as HTMLButtonElement
     const banButton = buttons.find((button) => button.textContent?.trim() === "Ban") as HTMLButtonElement
-    const removeButton = buttons.find((button) => button.textContent?.trim() === "Remove") as HTMLButtonElement
+    const makeStudentButton = buttons.find((button) => button.textContent?.trim() === "Make student") as HTMLButtonElement
 
     await act(async () => {
       lockButton.click()
@@ -312,7 +313,7 @@ describe("StaffTeamBoardPanel", () => {
       banButton.click()
     })
     await act(async () => {
-      removeButton.click()
+      makeStudentButton.click()
     })
 
     expect(runAction).toHaveBeenCalledTimes(2)
@@ -321,7 +322,34 @@ describe("StaffTeamBoardPanel", () => {
     expect(revokeStaff).toHaveBeenCalledWith("user-1")
   })
 
-  it("disables Remove for the current user even when manageable", async () => {
+  it("does not call revokeStaff when the Make student confirmation is dismissed", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const openProfile = vi.fn()
+    const revokeStaff = vi.fn()
+    const node = await renderPanel(
+      createProps({
+        actions: {
+          openProfile,
+          openDelayDetails: vi.fn(),
+          runAction: vi.fn(),
+          revokeStaff,
+        },
+      })
+    )
+
+    const makeStudentButton = Array.from(node.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Make student"
+    ) as HTMLButtonElement
+    await act(async () => {
+      makeStudentButton.click()
+    })
+
+    expect(confirm).toHaveBeenCalledWith("Make Jane Doe a student? They will lose staff access.")
+    expect(revokeStaff).not.toHaveBeenCalled()
+    expect(openProfile).not.toHaveBeenCalled()
+  })
+
+  it("disables Make student for the current user even when manageable", async () => {
     const node = await renderPanel(
       createProps({
         permissions: {
@@ -332,10 +360,10 @@ describe("StaffTeamBoardPanel", () => {
       })
     )
 
-    const removeButton = Array.from(node.querySelectorAll("button")).find(
-      (button) => button.textContent?.trim() === "Remove"
+    const makeStudentButton = Array.from(node.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Make student"
     ) as HTMLButtonElement
-    expect(removeButton.disabled).toBe(true)
+    expect(makeStudentButton.disabled).toBe(true)
   })
 
   it("invokes updateModel when payroll-model select changes", async () => {

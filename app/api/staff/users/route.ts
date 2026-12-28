@@ -26,17 +26,10 @@ import {
 } from "@/lib/security/staff-account-sync"
 import { prisma } from "@/lib/prisma"
 import { buildStaffUsersCacheKeyFromRequestUrl, parseStaffUsersGetFilters } from "./get-filters"
+import { STAFF_USERS_CACHE_TTL_MS, staffUsersCache } from "./staff-users-cache"
 import { asObject, EMAIL_REGEX } from "@/lib/shared"
 
 export const runtime = "nodejs"
-
-// ── Short-lived response cache for GET /api/staff/users ──
-// Prevents hammering Clerk when the frontend polls every 5s.
-// Cache is scoped by (query, category) and only stores successful auth'd responses.
-// TTL is intentionally short (8s) — just long enough to deduplicate rapid polls.
-const STAFF_USERS_CACHE_TTL_MS = 8_000
-type CacheEntry = { expiresAt: number; response: Response }
-const staffUsersCache = new Map<string, CacheEntry>()
 
 // In-flight deduplication: concurrent identical requests share one promise.
 const inflightRequests = new Map<string, Promise<NextResponse>>()

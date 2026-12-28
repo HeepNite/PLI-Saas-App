@@ -499,10 +499,16 @@ function StaffTeamCard({
         <button
           type="button"
           disabled={rowBusy || !canManageRow || row.id === currentUserId}
-          onClick={() => revokeStaff(row.id)}
+          title="Remove staff access and make this user a student"
+          onClick={(event) => {
+            event.stopPropagation()
+            const name = `${row.firstName} ${row.lastName}`.trim() || row.email || "this user"
+            if (!window.confirm(`Make ${name} a student? They will lose staff access.`)) return
+            revokeStaff(row.id)
+          }}
           className="rounded-md border border-[var(--brand,#b61616)]/70 px-2 py-1 text-xs text-[var(--brand,#ff4b4b)]"
         >
-          Remove
+          Make student
         </button>
       </div>
     </article>

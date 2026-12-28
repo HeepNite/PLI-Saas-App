@@ -516,6 +516,82 @@ describe("staff users routes", () => {
     expect(res.status).toBe(400)
   })
 
+  describe("DELETE demotes staff to student", () => {
+    // Clerk's updateUserMetadata deep-merges: omitted keys survive, null deletes a key.
+    const clerkMergeMetadata = (existing: Record<string, unknown>, patch: Record<string, unknown>) => {
+      const merged: Record<string, unknown> = { ...existing }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null) delete merged[key]
+        else merged[key] = value
+      }
+      return merged
+    }
+
+    const mockClerkUser = (user: { id: string; publicMetadata: Record<string, unknown>; privateMetadata?: Record<string, unknown> }) => {
+      usersApi.getUser.mockResolvedValue(user)
+      usersApi.updateUserMetadata.mockImplementation(async (_id: string, params: { publicMetadata?: Record<string, unknown> }) => ({
+        ...user,
+        publicMetadata: clerkMergeMetadata(user.publicMetadata, params.publicMetadata ?? {}),
+      }))
+    }
+
+    const callDelete = async (userId: string) => {
+      const { DELETE } = await import("@/app/api/staff/users/[userId]/route")
+      const req = new Request(`http://localhost/api/staff/users/${userId}`, { method: "DELETE" })
+      return DELETE(req, { params: Promise.resolve({ userId }) })
+    }
+
+    it("clears role, category and subcategory so the user is no longer staff", async () => {
+      mockAuthorizePortal.mockResolvedValue({ ok: true, userId: "owner_1", role: "owner" })
+      mockClerkUser({
+        id: "u_danna",
+        publicMetadata: { role: "staff", roles: ["staff"], staffCategory: "guest", staffSubCategory: "teacher", phone: "123" },
+      })
+
+      const res = await callDelete("u_danna")
+      const body = await res.json()
+
+      expect(res.status).toBe(200)
+      expect(body.user.role).toBeNull()
+      const sent = usersApi.updateUserMetadata.mock.calls[0][1].publicMetadata
+      expect(sent).toMatchObject({ role: null, roles: null, staffCategory: null, staffSubCategory: null })
+      const updated = await usersApi.updateUserMetadata.mock.results[0].value
+      expect(updated.publicMetadata).toEqual({ phone: "123" })
+    })
+
+    it("keeps non-staff entries in roles", async () => {
+      mockAuthorizePortal.mockResolvedValue({ ok: true, userId: "owner_1", role: "owner" })
+      mockClerkUser({ id: "u_2", publicMetadata: { role: "staff", roles: ["staff", "student"] } })
+
+      const res = await callDelete("u_2")
+
+      expect(res.status).toBe(200)
+      const sent = usersApi.updateUserMetadata.mock.calls[0][1].publicMetadata
+      expect(sent.roles).toEqual(["student"])
+    })
+
+    it("fails when the user still has a staff role after the update", async () => {
+      mockAuthorizePortal.mockResolvedValue({ ok: true, userId: "owner_1", role: "owner" })
+      mockClerkUser({ id: "u_3", publicMetadata: { role: "staff" }, privateMetadata: { role: "staff" } })
+
+      const res = await callDelete("u_3")
+      const body = await res.json()
+
+      expect(res.status).toBe(409)
+      expect(body.error).toBe("Staff role is still set on this user. Remove it in Clerk.")
+    })
+
+    it("blocks admins from demoting an owner", async () => {
+      mockAuthorizePortal.mockResolvedValue({ ok: true, userId: "admin_1", role: "admin" })
+      mockClerkUser({ id: "u_owner", publicMetadata: { role: "owner" } })
+
+      const res = await callDelete("u_owner")
+
+      expect(res.status).toBe(403)
+      expect(usersApi.updateUserMetadata).not.toHaveBeenCalled()
+    })
+  })
+
   describe("online vs authOnline semantics", () => {
     it("active session without check-in returns online=false authOnline=true", async () => {
       const now = Date.now()
