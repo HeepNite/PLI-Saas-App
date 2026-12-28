@@ -1092,6 +1092,15 @@ describe("stripe webhook checkout session persistence", () => {
       expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledExactlyOnceWith(mockPrisma)
     })
 
+    it("passes the booking owner's name for the greeting", async () => {
+      mockUpsertUserByIdentifiers.mockResolvedValue({ ...owner, name: "Ana Ruiz" })
+      mockConstructEvent.mockReturnValue(checkout())
+      await expectAcknowledged(await sendInternalEvent())
+      expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        publicBookingEmail: { recipient: paidPurchase.email, recipientName: "Ana Ruiz" },
+      }))
+    })
+
     it("preserves unpaid to paid hosted fulfillment and falls back to the resolved guest owner", async () => {
       const metadata = { ...publicMetadata, userId: "guest" }
       mockPurchaseUpsert.mockResolvedValue({ ...paidPurchase, email: null })

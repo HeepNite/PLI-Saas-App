@@ -110,10 +110,10 @@ describe("public package booking", () => {
     ownPackage()
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     db.bookingEmailNotification.upsert.mockRejectedValueOnce(new Error("outbox unavailable"))
-    const snapshot = { recipient: recipientEmail, courseTitle: session.title,
+    const snapshot = { recipient: recipientEmail, recipientName: "Ana", courseTitle: session.title,
       startsAt: session.startsAt.toISOString(), durationMinutes: session.durationMinutes }
 
-    expect(await reservePublicPackageBooking(db as never, { ...input, recipientEmail })).toEqual(firstReservation)
+    expect(await reservePublicPackageBooking(db as never, { ...input, recipientEmail, recipientName: "Ana Ruiz" })).toEqual(firstReservation)
     expect(warn).toHaveBeenCalledExactlyOnceWith("booking_email_package_enqueue_failed")
     expect(tx.attendance.create.mock.lastCall?.[0].data.metadata).toEqual({ ...bookingMetadata, bookingEmailIntent: snapshot })
     expect(tx.packageUsageLedger.create).toHaveBeenCalledBefore(db.attendance.findMany)

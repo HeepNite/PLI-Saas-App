@@ -92,7 +92,7 @@ describe("public package reservation route", () => {
     { email: "unrelated@example.com", clerkId: "another_clerk", expected: undefined },
   ])("only uses the authenticated owner for email ($expected)", async ({ email, clerkId, expected }) => {
     vi.stubEnv("BOOKING_EMAIL_ENABLED", "true")
-    mocks.upsertUser.mockResolvedValue({ id: "db_user_1", clerkId, email })
+    mocks.upsertUser.mockResolvedValue({ id: "db_user_1", clerkId, email, name: "Demo Student" })
     mocks.reserve.mockResolvedValue(reserved)
     const { POST } = await import("@/app/api/profile/bookings/reserve-package/route")
 
@@ -102,7 +102,7 @@ describe("public package reservation route", () => {
     expect(await response.json()).toEqual({ ok: true, ...reserved })
     expect(mocks.reserve).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
       ...slot, userId: "db_user_1", authoritativeCourse: expect.objectContaining({ slug: slot.courseSlug }),
-      ...(expected ? { recipientEmail: expected } : {}),
+      ...(expected ? { recipientEmail: expected, recipientName: "Demo Student" } : {}),
     })
     if (expected) {
       expect(mocks.schedule).toHaveBeenCalledExactlyOnceWith(mocks.reserve.mock.calls[0][0])

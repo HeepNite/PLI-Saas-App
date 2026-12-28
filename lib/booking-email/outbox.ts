@@ -2,6 +2,7 @@ import "server-only"
 
 import type { Prisma } from "@prisma/client"
 import { BookingEmailError } from "./config"
+import { toFirstName } from "./first-name"
 import { validateBookingEmailMessage, type BookingEmailMessage } from "./transport"
 
 export type BookingEmailDB = Pick<Prisma.TransactionClient, "bookingEmailNotification">
@@ -23,11 +24,13 @@ export async function enqueueBookingConfirmation(
 ): Promise<"disabled" | "skipped" | "enqueued"> {
   if (process.env.BOOKING_EMAIL_ENABLED !== "true") return "disabled"
   if (!isValidBookingConfirmation(input)) return "skipped"
+  const recipientName = toFirstName(input.recipientName)
   await db.bookingEmailNotification.upsert({
     where: { dedupeKey: input.dedupeKey },
     create: {
       dedupeKey: input.dedupeKey, recipient: input.recipient, courseTitle: input.courseTitle,
       startsAt: input.startsAt, durationMinutes: input.durationMinutes,
+      ...(recipientName ? { recipientName } : {}),
     },
     update: {},
   })

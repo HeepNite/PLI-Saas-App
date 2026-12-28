@@ -38,6 +38,7 @@ async function recoverBookingEmailIntent(db: PendingDB, row: AttendanceIntent, a
   const result = await enqueueBookingConfirmation(db, {
     dedupeKey: `attendance:${row.id}`,
     recipient: intent?.recipient as string,
+    ...(typeof intent?.recipientName === "string" ? { recipientName: intent.recipientName } : {}),
     courseTitle: intent?.courseTitle as string,
     startsAt: new Date(typeof intent?.startsAt === "string" ? intent.startsAt : NaN),
     durationMinutes: (intent?.durationMinutes ?? undefined) as number | undefined,

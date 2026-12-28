@@ -18,7 +18,7 @@ import { GET } from "@/app/api/internal/booking-email/dispatch/route"
 const keys = ["BOOKING_EMAIL_ENABLED", "BOOKING_EMAIL_SMTP_PASSWORD", "CRON_SECRET"] as const
 const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
 const now = new Date("2026-11-08T12:00:00Z")
-type Job = {
+type Job = { recipientName?: string;
   id: string; recipient: string; courseTitle: string; startsAt: Date; durationMinutes: number | null
   status: string; attempts: number; nextAttemptAt: Date; leaseUntil: Date | null; leaseToken: string | null
   sentAt: Date | null; lastErrorCode: string | null
@@ -122,6 +122,12 @@ describe("bounded dispatcher", () => {
       id: "outbox-1", recipient: "student@example.com", courseTitle: "Bachata", startsAt: now, durationMinutes: 60,
     })
     expect(state.jobs[0]).toMatchObject({ status: "SENT", attempts: 1 })
+  })
+
+  it("passes the stored first name to the sender", async () => {
+    const state = fakeDB([{ ...job(), recipientName: "Ana" }])
+    await dispatchBookingEmails(state.db, now)
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recipientName: "Ana" }))
   })
 
   it("claims at most two concurrently and only the winning owner sends and acknowledges", async () => {

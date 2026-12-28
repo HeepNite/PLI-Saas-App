@@ -39,11 +39,11 @@ describe("booking outbox", () => {
       saved ??= { ...create, status: "SENT" }
       return saved
     } } }
-    expect(await enqueueBookingConfirmation(db as unknown as BookingEmailDB, input)).toBe("enqueued")
+    expect(await enqueueBookingConfirmation(db as unknown as BookingEmailDB, { ...input, recipientName: "Ana Ruiz" })).toBe("enqueued")
     expect(await enqueueBookingConfirmation(db as unknown as BookingEmailDB, {
-      ...input, recipient: "other@example.com", courseTitle: "Other",
+      ...input, recipientName: "Other", recipient: "other@example.com", courseTitle: "Other",
     })).toBe("enqueued")
-    expect(saved).toMatchObject({ ...input, status: "SENT" })
+    expect(saved).toMatchObject({ ...input, recipientName: "Ana", status: "SENT" })
     expect(writes).toBe(2)
   })
 })

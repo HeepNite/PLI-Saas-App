@@ -963,6 +963,7 @@ model BookingEmailNotification {
   id              String    @id @default(cuid())
   dedupeKey       String    @unique
   recipient       String
+  recipientName   String?
   courseTitle     String
   startsAt        DateTime
   durationMinutes Int?

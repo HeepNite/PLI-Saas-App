@@ -513,7 +513,8 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams): Promise<P
     const publicBookingOwner = meta.bookingEmailSource === "public_booking" && purchase.userId === user.id &&
       (meta.userId === "guest" || (Boolean(meta.userId) && meta.userId === user.clerkId))
     const recipient = purchase.email ?? user.email
-    const publicBookingEmail = publicBookingOwner && recipient ? { recipient } : undefined
+    const publicBookingEmail = publicBookingOwner && recipient
+      ? { recipient, ...(user.name ? { recipientName: user.name } : {}) } : undefined
     const primaryBooking = await syncScheduledAttendanceFromPurchase({
       userId: user.id,
       purchaseId: purchase.id,

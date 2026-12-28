@@ -44,6 +44,7 @@ export async function dispatchBookingEmails(db: DispatchDB, now = new Date()): P
     const owner = { id: candidate.id, status: "PROCESSING", leaseToken: token }
     try {
       await sendBookingConfirmation({ id: candidate.id, recipient: candidate.recipient,
+        ...(candidate.recipientName ? { recipientName: candidate.recipientName } : {}),
         courseTitle: candidate.courseTitle, startsAt: candidate.startsAt,
         durationMinutes: candidate.durationMinutes ?? undefined })
       await db.bookingEmailNotification.updateMany({

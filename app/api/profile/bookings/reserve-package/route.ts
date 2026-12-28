@@ -70,7 +70,7 @@ export async function POST(req: Request) {
       date,
       time,
       authoritativeCourse,
-      ...(recipientEmail ? { recipientEmail } : {}),
+      ...(recipientEmail ? { recipientEmail, ...(dbUser.name ? { recipientName: dbUser.name } : {}) } : {}),
     })
     if (result.kind === "reserved") {
       if (recipientEmail) scheduleBookingEmailDispatch(prisma)

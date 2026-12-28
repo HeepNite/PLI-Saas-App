@@ -130,6 +130,8 @@ describe("durable booking email intents", () => {
   it("takes a validated paid snapshot without keeping a reference to mutable session details", () => {
     const session = { title: snapshot.courseTitle, startsAt: new Date(snapshot.startsAt), durationMinutes: null }
     const intent = snapshotPaidBookingEmail(snapshot.recipient, session)
+    expect(snapshotPaidBookingEmail(snapshot.recipient, session, "Ana Ruiz")).toMatchObject({ recipientName: "Ana" })
+    expect(snapshotPaidBookingEmail(snapshot.recipient, session, "+1 201 555 0100")).not.toHaveProperty("recipientName")
     session.startsAt.setTime(0)
     session.title = "Changed"
     expect(intent).toEqual({ ...snapshot, kind: "public_paid_booking", durationMinutes: null })

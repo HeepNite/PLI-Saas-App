@@ -9,6 +9,7 @@ import { renderBookingConfirmation } from "./template"
 export type BookingEmailMessage = {
   id: string
   recipient: string
+  recipientName?: string
   courseTitle: string
   startsAt: Date
   durationMinutes?: number

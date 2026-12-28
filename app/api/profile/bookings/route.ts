@@ -85,7 +85,7 @@ export async function GET(req: Request) {
         time: metaTime,
         packagePurchaseId: purchase.packagePurchases[0]?.id || null,
         ...(metadata?.bookingEmailSource === "public_booking" && recipient
-          ? { publicBookingEmail: { recipient, upcomingOnly: true } } : {}),
+          ? { publicBookingEmail: { recipient, ...(dbUser.name ? { recipientName: dbUser.name } : {}), upcomingOnly: true } } : {}),
       })
       // An existing intent already proves confirmation and survives purchase metadata changes.
       if (ownsProfile && purchase.userId === dbUser.id && booking?.attendance.userId === dbUser.id) {
