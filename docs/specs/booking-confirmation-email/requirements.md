@@ -15,6 +15,7 @@ Public web class bookings receive a confirmation from **Palladium Latin Institut
 9. Snapshot the recipient and class details at confirmation; if the purchase email is null, use the verified owner's valid address. Replays must never infer a new recipient or queue a booking confirmed during a pause. Already pending notices survive a pause, and delivery sends no mail while disabled.
 10. Configuration uses server-only secrets. Enabling production delivery requires the mailbox password configured in Vercel and the additive migration applied; source implementation alone does not satisfy either prerequisite.
 11. A combined intent recovery sweep attempts at most 20 pending intents. Never-attempted intents and retries both advance, with the least recently attempted retries first and unused slots available to the other group. If 20 permanently failing intents fill the first sweep, the valid 21st intent advances in the next sweep. A failed attempt leaves the original booking and recipient snapshot pending; recovery never creates a second notification for the same booking.
+12. Online card purchases of the January 10, 2027 Salsa & Musicalidad class also receive the confirmation. A reservation refunded before its notice is queued does not. School cash receipts and the August special class stay excluded.
 
 ## Scope
 Public-web notification provenance is server-owned. Stripe receipt and Clerk authentication settings are not this feature. Existing and historical bookings are not backfilled. No account, domain, mailbox, payment, or booking is created as a live test.

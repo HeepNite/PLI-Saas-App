@@ -1010,6 +1010,7 @@ describe("checkout session route", () => {
           date: "2027-01-10",
           time: "16:00",
           serviceId: "salsa-musicalidad",
+          bookingEmailSource: "public_booking",
           userId: "clerk_special_1",
           participants: "1",
           name: "Ada Lovelace",

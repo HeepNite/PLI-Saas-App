@@ -591,6 +591,12 @@ async function processPaidStripeEvent(params: ProcessPaidEventParams): Promise<P
       }
     }
 
+    // A refund may have released the January booking above, so read it again instead of using the row in memory.
+    if (publicBookingOwner && musicalidadSessionId) {
+      return () => repairPaidPublicBooking({ stripeCheckoutSessionId: musicalidadSessionId })
+        .catch(() => { console.warn("booking_email_paid_enqueue_failed") })
+    }
+
     // First delivery still acknowledges successful fulfillment even if mail fails.
     if (publicBookingOwner) return () => enqueuePaidBookingEmails(
       [primaryBooking, consecutiveBooking],

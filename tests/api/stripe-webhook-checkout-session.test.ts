@@ -1755,6 +1755,76 @@ describe("stripe webhook checkout session persistence", () => {
       if (first === 500) expect(await pay()).toBe(200)
       expect(state()).toEqual({ status: "refunded", booked: false })
     })
+
+    describe("booking confirmation email", () => {
+      const storeEmailedPurchase = () => {
+        const stored = storeJanuaryPurchase()
+        const owner = { id: "db_special_1", clerkId: "clerk_special_1", email: "ada@example.com", name: "Ada Lovelace" }
+        Object.assign(stored.session.metadata, { bookingEmailSource: "public_booking" })
+        const withOwner = <T,>(row: T) => row && { ...row, userId: owner.id, email: owner.email }
+        const find = mockPurchaseFindUnique.getMockImplementation()
+        const upsert = mockPurchaseUpsert.getMockImplementation()
+        mockPurchaseFindUnique.mockImplementation(async (args) => args.where.parentPurchaseId ? null : withOwner(await find?.(args)))
+        mockPurchaseUpsert.mockImplementation(async (args) => withOwner(await upsert?.(args)))
+        mockUpsertUserByIdentifiers.mockResolvedValue(owner)
+        const attendance = {
+          id: "attendance_january", userId: owner.id,
+          metadata: { purchaseId: stored.purchase.id, bookingEmailIntent: {
+            kind: "public_paid_booking", recipient: owner.email, recipientName: owner.name,
+            courseTitle: "Salsa & Musicalidad with Nikolas Heredia",
+            startsAt: "2027-01-10T21:00:00.000Z", durationMinutes: 90,
+          } },
+        }
+        const book = mockSyncScheduledAttendanceFromPurchase.getMockImplementation()
+        mockSyncScheduledAttendanceFromPurchase.mockImplementation(async () => { await book?.(); return { attendance } })
+        mockPrisma.attendance.findFirst.mockImplementation(async ({ where }) =>
+          stored.state().booked && where.metadata.equals === stored.purchase.id ? attendance : null)
+        return stored
+      }
+
+      beforeEach(() => {
+        vi.stubEnv("BOOKING_EMAIL_ENABLED", "true")
+        mockEnqueueBookingConfirmation.mockReset().mockResolvedValue("enqueued")
+        mockScheduleBookingEmailDispatch.mockReset()
+        mockPrisma.attendance.updateMany.mockReset().mockResolvedValue({ count: 1 })
+      })
+
+      it("queues the January class for its online buyer", async () => {
+        const { pay, state } = storeEmailedPurchase()
+        expect(await pay()).toBe(200)
+        expect(state()).toEqual({ status: "paid", booked: true })
+        expect(mockSyncScheduledAttendanceFromPurchase).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          publicBookingEmail: { recipient: "ada@example.com", recipientName: "Ada Lovelace" },
+        }))
+        expect(mockEnqueueBookingConfirmation).toHaveBeenCalledExactlyOnceWith(mockPrisma, expect.objectContaining({
+          dedupeKey: "attendance:attendance_january", recipient: "ada@example.com",
+          courseTitle: "Salsa & Musicalidad with Nikolas Heredia",
+          startsAt: new Date("2027-01-10T21:00:00.000Z"), durationMinutes: 90,
+        }))
+        expect(mockScheduleBookingEmailDispatch).toHaveBeenCalledOnce()
+      })
+
+      it("queues nothing when the refund lands while the class is being booked", async () => {
+        const { event, pay, refund, state } = storeEmailedPurchase()
+        const book = mockSyncScheduledAttendanceFromPurchase.getMockImplementation()
+        mockSyncScheduledAttendanceFromPurchase.mockImplementationOnce(async (input) => {
+          await refund()
+          mockConstructEvent.mockReturnValue(event)
+          return book?.(input)
+        })
+        expect(await pay()).toBe(200)
+        expect(state()).toEqual({ status: "refunded", booked: false })
+        expect(mockEnqueueBookingConfirmation).not.toHaveBeenCalled()
+        expect(mockScheduleBookingEmailDispatch).not.toHaveBeenCalled()
+      })
+
+      it("queues nothing when the paid event arrives after the refund", async () => {
+        const { pay, refund } = storeEmailedPurchase()
+        expect(await refund()).toBe(200)
+        expect(await pay()).toBe(200)
+        expect(mockEnqueueBookingConfirmation).not.toHaveBeenCalled()
+      })
+    })
   })
 
   it("rejects a special Checkout Session whose amount differs from the locked Purchase", async () => {
