@@ -96,6 +96,7 @@ describe("Salsa & Musicalidad public presale", () => {
     await mountRoute({ reserve: "1", campaign: "january" })
 
     expect(document.querySelector('[role="dialog"] button[type="submit"]')?.textContent).toBe("Reserve for $30")
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Your spot is held for 3 minutes while you pay. After that, someone else can reserve it.")
     await fillContact()
     await act(async () => { submit() })
     const [url, request] = fetchMock.mock.calls[0]

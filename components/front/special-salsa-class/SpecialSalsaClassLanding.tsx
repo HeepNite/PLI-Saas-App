@@ -12,7 +12,7 @@ import {
   formatSpecialClassTime,
   resolveSpecialClassPricing,
 } from "@/lib/special-salsa-class/config"
-import { MUSICALIDAD_REFUND_POLICY, SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
+import { MUSICALIDAD_HOLD_NOTICE, MUSICALIDAD_REFUND_POLICY, SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
 import { formatNationalDraft, getPhoneCountryCatalog, isNationalPhoneDraft, parseCanonicalPhone, parseNationalPhone } from "@/lib/phone"
 
 type FieldName = "name" | "phone" | "email"
@@ -557,6 +557,7 @@ export function SpecialSalsaClassLanding({
           amountCents={amountCents}
           capacity={event.capacity}
           refundPolicy={refundPolicy}
+          holdNotice={isMusicalidad ? MUSICALIDAD_HOLD_NOTICE : undefined}
           refs={refs}
           outcomeRef={outcomeRef}
           soldOutRef={soldOutRef}
@@ -591,6 +592,7 @@ function ReservationDialog({
   amountCents,
   capacity,
   refundPolicy,
+  holdNotice,
   refs,
   outcomeRef,
   soldOutRef,
@@ -618,6 +620,7 @@ function ReservationDialog({
   amountCents: number
   capacity: number
   refundPolicy: string
+  holdNotice?: string
   refs: FieldRefs
   outcomeRef: React.RefObject<HTMLDivElement | null>
   soldOutRef: React.RefObject<HTMLDivElement | null>
@@ -835,6 +838,7 @@ function ReservationDialog({
               >
                 {submitting ? "Opening secure checkout…" : `Reserve for $${amountCents / 100}`}
               </button>
+              {holdNotice && <p className="text-sm font-semibold leading-5 text-slate-100">{holdNotice}</p>}
             </form>
           )}
 

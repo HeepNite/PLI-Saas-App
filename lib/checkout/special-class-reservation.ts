@@ -67,6 +67,11 @@ export const getSpecialClassIdempotencyKey = (attemptId: string, event: SalsaEve
 export const isSpecialClassAdmissionClosed = (now: Date, event: SalsaEvent) =>
   event.checkoutKind === SALSA_MUSICALIDAD.checkoutKind && now >= event.startsAt
 
+const getSeatHoldCutoff = (now: Date, event: SalsaEvent) =>
+  "seatHoldMinutes" in event
+    ? new Date(now.getTime() - event.seatHoldMinutes * 60_000)
+    : getSpecialClassHoldCutoff(now)
+
 const isRetryableReservationConflict = (error: unknown) => {
   if (!error || typeof error !== "object" || !Object.hasOwn(error, "code")) return false
   const code = (error as { code?: unknown }).code
@@ -150,6 +155,9 @@ export async function admitSpecialClassReservation(
               where: { id: sameAttempt.id, status: "pending" },
               data: { status: "expired" },
             })
+            return { ok: false, code: "CHECKOUT_EXPIRED" }
+          }
+          if (isMusicalidad && ["failed", "expired"].includes(sameAttempt.status)) {
             return { ok: false, code: "CHECKOUT_EXPIRED" }
           }
           return { ok: false, code: "CHECKOUT_IN_PROGRESS" }
@@ -250,13 +258,30 @@ export const preserveSpecialClassHold = (
 export const failSpecialClassHold = (purchaseId: string) =>
   prisma.purchase.updateMany({ where: { id: purchaseId, status: "pending" }, data: { status: "failed" } })
 
+/**
+ * January holds that are past their 3 minutes but whose Stripe checkout can still be paid. Admission
+ * keeps counting them, so close the checkout in Stripe before giving the spot to somebody else.
+ */
+export const findLapsedSeatHolds = ({ userId, now = new Date() }: { userId?: string; now?: Date } = {}) =>
+  prisma.purchase.findMany({
+    where: {
+      courseSlug: SALSA_MUSICALIDAD.courseSlug,
+      status: "pending",
+      stripeCheckoutSessionId: { not: null },
+      createdAt: { gt: getSpecialClassHoldCutoff(now), lte: getSeatHoldCutoff(now, SALSA_MUSICALIDAD) },
+      ...(userId ? { userId } : {}),
+    },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, stripeCheckoutSessionId: true },
+  })
+
 export const getSpecialClassAvailability = async (now = new Date(), event: SalsaEvent = SPECIAL_SALSA_CLASS) => {
   const counted = await prisma.purchase.count({
     where: {
       courseSlug: event.courseSlug,
       OR: [
         { status: { in: SUCCESSFUL_STATUSES } },
-        { status: "pending", createdAt: { gt: getSpecialClassHoldCutoff(now) } },
+        { status: "pending", createdAt: { gt: getSeatHoldCutoff(now, event) } },
       ],
     },
   })

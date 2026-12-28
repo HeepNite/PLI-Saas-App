@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { admitSpecialClassReservation, getSpecialClassAvailability } from "@/lib/checkout/special-class-reservation"
+import { admitSpecialClassReservation, findLapsedSeatHolds, getSpecialClassAvailability } from "@/lib/checkout/special-class-reservation"
 import { SALSA_MUSICALIDAD } from "@/lib/special-salsa-class/musicalidad"
 
-const { count } = vi.hoisted(() => ({ count: vi.fn() }))
-vi.mock("@/lib/prisma", () => ({ prisma: { purchase: { count } } }))
+const { count, findMany } = vi.hoisted(() => ({ count: vi.fn(), findMany: vi.fn() }))
+vi.mock("@/lib/prisma", () => ({ prisma: { purchase: { count, findMany } } }))
 
 const beforeKickoff = new Date("2027-01-10T20:59:00.000Z")
 const input = {
@@ -179,5 +179,38 @@ describe("Salsa & Musicalidad reservations", () => {
     rows.push({ courseSlug: januarySlug, status: "pending", createdAt: beforeKickoff })
     await expect(getSpecialClassAvailability(beforeKickoff, SALSA_MUSICALIDAD)).resolves.toEqual({ remaining: 0, soldOut: true })
     await expect(getSpecialClassAvailability(beforeKickoff)).resolves.toEqual({ remaining: 39, soldOut: false })
+  })
+
+  it("shows an unpaid January spot as available again after 3 minutes, and an August one after 30", async () => {
+    count.mockResolvedValue(0)
+    await getSpecialClassAvailability(beforeKickoff, SALSA_MUSICALIDAD)
+    await getSpecialClassAvailability(beforeKickoff)
+    expect(count.mock.calls.map(([{ where }]) => where.OR[1])).toEqual([
+      { status: "pending", createdAt: { gt: new Date("2027-01-10T20:56:00.000Z") } },
+      { status: "pending", createdAt: { gt: new Date("2027-01-10T20:29:00.000Z") } },
+    ])
+  })
+
+  it("finds only January holds past their 3 minutes whose checkout can still be paid, oldest first", async () => {
+    findMany.mockResolvedValue([])
+    await findLapsedSeatHolds({ now: beforeKickoff })
+    await findLapsedSeatHolds({ now: beforeKickoff, userId: "db_user_1" })
+    const where = {
+      courseSlug: januarySlug,
+      status: "pending",
+      stripeCheckoutSessionId: { not: null },
+      createdAt: { gt: new Date("2027-01-10T20:29:00.000Z"), lte: new Date("2027-01-10T20:56:00.000Z") },
+    }
+    expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where, orderBy: { createdAt: "asc" } }))
+    expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { ...where, userId: "db_user_1" } }))
+  })
+
+  it.each(["failed", "expired"])("asks for a new attempt when the January one is %s, unlike August", async (status) => {
+    const { db, tx } = makeReservation()
+    tx.purchase.findUnique.mockResolvedValue({ id: "hold_1", status, amount: 3000, stripeCheckoutSessionId: "cs_1" })
+    await expect(admitSpecialClassReservation(input, { db, now: () => beforeKickoff, event: SALSA_MUSICALIDAD }))
+      .resolves.toEqual({ ok: false, code: "CHECKOUT_EXPIRED" })
+    await expect(admitSpecialClassReservation(input, { db, now: () => beforeKickoff }))
+      .resolves.toEqual({ ok: false, code: "CHECKOUT_IN_PROGRESS" })
   })
 })

@@ -20,7 +20,12 @@ export const SALSA_MUSICALIDAD = Object.freeze({
   capacity: 40,
   address: "54 Coles St, Jersey City, NJ 07302",
   holdMinutes: 30,
+  // How long an unpaid spot stays off sale. Stripe cannot make a checkout expire before 30 minutes.
+  seatHoldMinutes: 3,
 })
+
+export const MUSICALIDAD_HOLD_NOTICE =
+  `Your spot is held for ${SALSA_MUSICALIDAD.seatHoldMinutes} minutes while you pay. After that, someone else can reserve it.`
 
 export const MUSICALIDAD_REFUND_POLICY =
   "Refund requests are accepted until Friday, January 8, 2027 at 4:00 PM. Eligible refunds are handled manually by PLI staff."

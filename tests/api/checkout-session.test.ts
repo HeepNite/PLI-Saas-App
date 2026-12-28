@@ -16,7 +16,11 @@ const mockPreserveSpecialClassHold = vi.fn()
 const mockFindHeritagePinEntitlement = vi.fn()
 const mockFindSpecialClassPurchase = vi.fn()
 
-vi.mock("@/lib/prisma", () => ({ prisma: { purchase: { findUnique: (...args: unknown[]) => mockFindSpecialClassPurchase(...args) } } }))
+const mockFindLapsedSeatHolds = vi.fn()
+vi.mock("@/lib/prisma", () => ({ prisma: { purchase: {
+  findUnique: (...args: unknown[]) => mockFindSpecialClassPurchase(...args),
+  findMany: (...args: unknown[]) => mockFindLapsedSeatHolds(...args),
+} } }))
 
 vi.mock("@/lib/checkout", () => ({
   resolveCheckoutPreparation: (...args: unknown[]) => mockResolveCheckoutPreparation(...args),
@@ -79,6 +83,7 @@ describe("checkout session route", () => {
     mockFailSpecialClassHold.mockReset()
     mockPreserveSpecialClassHold.mockReset()
     mockFindSpecialClassPurchase.mockReset().mockResolvedValue(null)
+    mockFindLapsedSeatHolds.mockReset().mockResolvedValue([])
     mockFindHeritagePinEntitlement.mockReset()
     mockFindHeritagePinEntitlement.mockResolvedValue(null)
 
@@ -967,6 +972,7 @@ describe("checkout session route", () => {
         success_url: "http://localhost:3000/salsa-musicalidad/confirmation?session_id={CHECKOUT_SESSION_ID}",
         cancel_url: `http://localhost:3000/salsa-musicalidad?reserve=1&checkout=cancelled&attempt=${attemptId}`,
         payment_intent_data: { metadata: signedFields },
+        custom_text: { submit: { message: "Your spot is held for 3 minutes while you pay. After that, someone else can reserve it." } },
         metadata: {
           ...signedFields,
           courseSlug: "special-salsa-musicalidad-2027-01-10",
@@ -998,6 +1004,79 @@ describe("checkout session route", () => {
       expect(mockAdmitSpecialClassReservation).not.toHaveBeenCalled()
       expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
       expect(mockUpdateSpecialClassPurchaseSession).not.toHaveBeenCalled()
+    })
+
+    describe("when an unpaid spot is past its 3 minutes", () => {
+      const lapsed = (id: string) => ({ id: `purchase_${id}`, stripeCheckoutSessionId: `cs_${id}` })
+
+      it("closes its Stripe checkout first, then gives the spot to the next person", async () => {
+        mockAdmitSpecialClassReservation.mockResolvedValueOnce({ ok: false, code: "SOLD_OUT" })
+        mockFindLapsedSeatHolds.mockResolvedValue([lapsed("old"), lapsed("other")])
+        const response = await submit()
+        expect(response.status).toBe(200)
+        expect(mockFindLapsedSeatHolds.mock.calls[0][0].where).not.toHaveProperty("userId")
+        expect(mockExpireCheckoutSession.mock.calls).toEqual([["cs_old"]])
+        expect(mockFailSpecialClassHold.mock.calls).toEqual([["purchase_old"]])
+        expect(mockExpireCheckoutSession.mock.invocationCallOrder[0]).toBeLessThan(mockFailSpecialClassHold.mock.invocationCallOrder[0])
+        expect(mockFailSpecialClassHold.mock.invocationCallOrder[0]).toBeLessThan(mockAdmitSpecialClassReservation.mock.invocationCallOrder[1])
+      })
+
+      it("keeps the spot when Stripe cannot close the checkout, because it may be paid", async () => {
+        mockAdmitSpecialClassReservation.mockResolvedValue({ ok: false, code: "SOLD_OUT" })
+        mockFindLapsedSeatHolds.mockResolvedValue([lapsed("paid")])
+        mockExpireCheckoutSession.mockRejectedValue(new Error("This Checkout Session is complete"))
+        mockRetrieveCheckoutSession.mockResolvedValue({ status: "complete" })
+        const response = await submit()
+        expect(response.status).toBe(409)
+        await expect(response.json()).resolves.toEqual({ code: "SOLD_OUT", error: "This class is sold out." })
+        expect(mockFailSpecialClassHold).not.toHaveBeenCalled()
+        expect(mockAdmitSpecialClassReservation).toHaveBeenCalledOnce()
+        expect(mockCreateCheckoutSession).not.toHaveBeenCalled()
+      })
+
+      it("looks past checkouts that are already paid until one can be closed", async () => {
+        const paid = ["1", "2", "3", "4", "5", "6"].map(lapsed)
+        mockAdmitSpecialClassReservation.mockResolvedValueOnce({ ok: false, code: "SOLD_OUT" })
+        mockFindLapsedSeatHolds.mockImplementation(async ({ take }: { take?: number }) => [...paid, lapsed("open")].slice(0, take))
+        mockExpireCheckoutSession.mockImplementation(async (id: string) => {
+          if (id !== "cs_open") throw new Error("This Checkout Session is complete")
+        })
+        mockRetrieveCheckoutSession.mockResolvedValue({ status: "complete" })
+        expect((await submit()).status).toBe(200)
+        expect(mockFailSpecialClassHold.mock.calls).toEqual([["purchase_open"]])
+      })
+
+      it("releases the spot when Stripe had already closed the checkout", async () => {
+        mockAdmitSpecialClassReservation.mockResolvedValueOnce({ ok: false, code: "SOLD_OUT" })
+        mockFindLapsedSeatHolds.mockResolvedValue([lapsed("closed")])
+        mockExpireCheckoutSession.mockRejectedValue(new Error("timeout"))
+        mockRetrieveCheckoutSession.mockResolvedValue({ status: "expired" })
+        expect((await submit()).status).toBe(200)
+        expect(mockRetrieveCheckoutSession).toHaveBeenCalledWith("cs_closed")
+        expect(mockFailSpecialClassHold.mock.calls).toEqual([["purchase_closed"]])
+      })
+
+      it("lets the same person start again by closing only their own old checkout", async () => {
+        mockAdmitSpecialClassReservation.mockResolvedValueOnce({ ok: false, code: "CHECKOUT_IN_PROGRESS" })
+        mockFindLapsedSeatHolds.mockResolvedValue([lapsed("mine")])
+        const response = await submit()
+        expect(response.status).toBe(200)
+        expect(mockFindLapsedSeatHolds.mock.calls[0][0].where).toMatchObject({ userId: "db_special_1" })
+        expect(mockExpireCheckoutSession.mock.calls).toEqual([["cs_mine"]])
+      })
+
+      it.each(["ALREADY_REGISTERED", "CHECKOUT_CLOSED", "CHECKOUT_EXPIRED"])("does not touch other checkouts on %s", async (code) => {
+        mockAdmitSpecialClassReservation.mockResolvedValue({ ok: false, code })
+        expect((await submit()).status).toBe(409)
+        expect(mockFindLapsedSeatHolds).not.toHaveBeenCalled()
+        expect(mockExpireCheckoutSession).not.toHaveBeenCalled()
+      })
+
+      it("does not release August holds early", async () => {
+        mockAdmitSpecialClassReservation.mockResolvedValue({ ok: false, code: "SOLD_OUT" })
+        expect((await submit({ checkoutKind: "special-salsa-class" })).status).toBe(409)
+        expect(mockFindLapsedSeatHolds).not.toHaveBeenCalled()
+      })
     })
 
     it("rejects an existing hold with a non-January locked amount without touching it", async () => {
