@@ -944,9 +944,10 @@ The forecast **exceeds 400 authored changed lines**. Do not present the implemen
 
 Each slice must keep tests with behavior, record focused command results, remain rollback-safe, and avoid file-type-only commits.
 
-## January addendum — T19 sequence
+## January addendum — Presale sequence and operations follow-up
 
 1. **A — Event + reservation:** This change aligns the spec and adds only the fixed January config and its tests. Follow up by passing the event through reservation; verify January/August isolation, 40-spot capacity, no new January hold at 4:00 PM, and the full window for an admitted hold.
 2. **B — Checkout + signed fulfillment:** Reuse the existing Stripe route and signed webhook. Verify locked USD 30 fulfillment, event isolation, replay safety, and completion of a still-open hold after class starts.
 3. **C — Page + return:** Reuse the landing/dialog with the January flyer and direct reservation link. Verify public confirmation and calendar data for January while preserving August routes and bookings.
-4. **T20 — Local verification:** Compare both events and record whether manual refund reconciliation releases a seat only on confirmed refund and whether existing school cash handling fits January capacity without enabling online cash. Record any gaps before activation; no live operations.
+4. **T20 — Local verification:** Compare both events and record refund reconciliation and school cash compatibility gaps; no live operations.
+5. **T23 — School cash receipt:** Extend the Students board action and existing fast-class API with a January-only receipt after cash collection; wire it to the shared atomic capacity check and check-in. Test the UI and staff API with no prior attendance, unauthorized or online cash, retry and duplicates, live versus expired holds, a concurrent cash/Stripe final-spot race, and unchanged ordinary Fast Pay. A rejected receipt must leave no purchase or attendance change.

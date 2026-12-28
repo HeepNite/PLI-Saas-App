@@ -177,7 +177,7 @@ export function ProfileStudentCard({
         })}
       </div>
 
-      <div className="mt-4 flex gap-1.5">
+      <div className="mt-4 flex flex-wrap gap-1.5">
         <FastClassActionControls
           activePackage={student.activePackage}
           disabled={paymentsLoading}
