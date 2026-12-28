@@ -587,12 +587,12 @@ export const useStaffDirectoryAdmin = ({
       const res = await fetch(`/api/staff/users/${userId}`, { method: "DELETE" })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(typeof data?.error === "string" ? data.error : "Failed to remove staff access")
+        setError(typeof data?.error === "string" ? data.error : "Failed to make user a student")
         return
       }
       await fetchRows(query, categoryFilter)
     } catch {
-      setError("Network error while removing staff access")
+      setError("Network error while making user a student")
     } finally {
       dispatchData({ type: "SET_BUSY_USER_ID", payload: null })
     }

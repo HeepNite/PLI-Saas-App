@@ -75,17 +75,13 @@ export const applyStaffRoleToMetadata = (existing: unknown, role: StaffRole) => 
   }
 }
 
-export const removeStaffRolesFromMetadata = (existing: unknown) => {
-  if (!existing || typeof existing !== "object") return {}
-  const safe = { ...(existing as Record<string, unknown>) }
-  delete safe.role
-  if (Array.isArray(safe.roles)) {
-    const cleaned = safe.roles.filter(
-      (item) => typeof item === "string" && !STAFF_ROLES.includes(item.toLowerCase() as StaffRole)
-    )
-    safe.roles = cleaned
-  } else {
-    delete safe.roles
-  }
-  return safe
+// Clerk's updateUserMetadata deep-merges, so a key is only removed when it is sent as null.
+export const removeStaffRolesFromMetadata = (existing: unknown): Record<string, unknown> => {
+  const safe = existing && typeof existing === "object" ? (existing as Record<string, unknown>) : {}
+  const cleaned = Array.isArray(safe.roles)
+    ? safe.roles.filter(
+        (item) => typeof item === "string" && !STAFF_ROLES.includes(item.toLowerCase() as StaffRole)
+      )
+    : []
+  return { ...safe, role: null, roles: cleaned.length > 0 ? cleaned : null }
 }

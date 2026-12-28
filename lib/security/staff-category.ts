@@ -175,11 +175,10 @@ export const applyStaffCategoryToMetadata = (existing: unknown, category: StaffC
   }
 }
 
-export const removeStaffCategoryFromMetadata = (existing: unknown) => {
-  if (!existing || typeof existing !== "object") return {}
-  const safe = { ...(existing as Record<string, unknown>) }
-  delete safe.staffCategory
-  return safe
+// Clerk's updateUserMetadata deep-merges, so a key is only removed when it is sent as null.
+export const removeStaffCategoryFromMetadata = (existing: unknown): Record<string, unknown> => {
+  const safe = existing && typeof existing === "object" ? (existing as Record<string, unknown>) : {}
+  return { ...safe, staffCategory: null }
 }
 
 export const extractStaffSubCategoryFromMetadata = (metadata: unknown): StaffSubCategory | null => {
@@ -200,9 +199,7 @@ export const extractStaffSubCategoryFromUserMetadata = (user: {
 export const applyStaffSubCategoryToMetadata = (existing: unknown, subCategory: StaffSubCategory | null) => {
   const safe = existing && typeof existing === "object" ? (existing as Record<string, unknown>) : {}
   if (subCategory === null) {
-    const result = { ...safe }
-    delete result.staffSubCategory
-    return result
+    return { ...safe, staffSubCategory: null }
   }
   return {
     ...safe,
