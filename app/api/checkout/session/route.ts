@@ -18,6 +18,7 @@ import { resolveSpecialClassIdentity } from "@/lib/checkout/special-class-identi
 import {
   admitSpecialClassReservation,
   failSpecialClassHold,
+  findLapsedSeatHolds,
   getSpecialClassIdempotencyKey,
   isSpecialClassAdmissionClosed,
   preserveSpecialClassHold,
@@ -28,7 +29,7 @@ import {
   getSpecialClassHoldExpiresAt,
   isSpecialClassPriceCents,
 } from "@/lib/special-salsa-class/config"
-import { SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
+import { MUSICALIDAD_HOLD_NOTICE, SALSA_MUSICALIDAD, type SalsaEvent } from "@/lib/special-salsa-class/musicalidad"
 import {
   HERITAGE_PIN_CAMPAIGN_KEY,
   isHeritagePinAcquisitionDate,
@@ -74,6 +75,19 @@ const specialCheckoutError = (code: string) => {
   return NextResponse.json({ error: resolved.error, code }, { status: resolved.status })
 }
 
+const closeLapsedCheckout = async (hold: { id: string; stripeCheckoutSessionId: string | null }) => {
+  const sessionId = hold.stripeCheckoutSessionId!
+  try {
+    await stripe!.checkout.sessions.expire(sessionId)
+  } catch {
+    // An earlier request may have closed it. If it was paid, or Stripe does not answer, the spot stays taken.
+    const session = await stripe!.checkout.sessions.retrieve(sessionId).catch(() => null)
+    if (session?.status !== "expired") return false
+  }
+  await failSpecialClassHold(hold.id)
+  return true
+}
+
 const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: SalsaEvent) => {
   const attemptId = typeof body.attemptId === "string" ? body.attemptId.trim() : ""
   const name = typeof body.name === "string" ? body.name : ""
@@ -103,16 +117,26 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: 
   const identity = await resolveSpecialClassIdentity({ name, email, phone })
   if (!identity.ok) return specialCheckoutError(identity.code)
 
-  const requestNow = new Date()
-  const holdExpiresAt = getSpecialClassHoldExpiresAt(requestNow)
-  const admission = await admitSpecialClassReservation({
-    attemptId,
-    dbUserId: identity.dbUserId,
-    email: identity.email,
-    name: identity.name,
-    phone: identity.phone,
-    holdExpiresAt,
-  }, { now: isMusicalidad ? () => new Date() : () => requestNow, event })
+  const admit = () => {
+    const requestNow = new Date()
+    return admitSpecialClassReservation({
+      attemptId,
+      dbUserId: identity.dbUserId,
+      email: identity.email,
+      name: identity.name,
+      phone: identity.phone,
+      holdExpiresAt: getSpecialClassHoldExpiresAt(requestNow),
+    }, { now: isMusicalidad ? () => new Date() : () => requestNow, event })
+  }
+  let admission = await admit()
+  if (isMusicalidad && !admission.ok && (admission.code === "SOLD_OUT" || admission.code === "CHECKOUT_IN_PROGRESS")) {
+    const lapsedHolds = await findLapsedSeatHolds(admission.code === "CHECKOUT_IN_PROGRESS" ? { userId: identity.dbUserId } : {})
+    for (const hold of lapsedHolds) {
+      if (!await closeLapsedCheckout(hold)) continue
+      admission = await admit()
+      if (admission.ok) break
+    }
+  }
   if (!admission.ok) return specialCheckoutError(admission.code)
   const lockedAmountCents = admission.purchase.amount
   const priceMatchesEvent = isMusicalidad
@@ -190,6 +214,7 @@ const handleSpecialClassCheckout = async (body: Record<string, unknown>, event: 
         : { customer_creation: "always" as const, customer_email: identity.email }),
       expires_at: expiresAt,
       payment_intent_data: { metadata: paymentMetadata },
+      ...(isMusicalidad ? { custom_text: { submit: { message: MUSICALIDAD_HOLD_NOTICE } } } : {}),
       metadata: {
         ...paymentMetadata,
         courseSlug: event.courseSlug,
