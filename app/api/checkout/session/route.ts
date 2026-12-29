@@ -515,7 +515,8 @@ async function handleCheckoutSession(req: Request) {
         ...heritagePinMetadata,
         ...promotionMetadata,
         // The public booking page pays through the QR-phone flow; only the trusted channel tells it apart from studio check-in.
-        ...(trustedChannel === "public_booking" && photoContext !== FLOW_CONTEXT.KIOSK_TERMINAL
+        // Student profile bookings are online bookings too and get the same confirmation email.
+        ...((trustedChannel === "public_booking" || trustedChannel === "profile") && photoContext !== FLOW_CONTEXT.KIOSK_TERMINAL
           ? { bookingEmailSource: "public_booking" }
           : {}),
       },

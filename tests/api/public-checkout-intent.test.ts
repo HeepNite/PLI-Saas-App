@@ -115,6 +115,21 @@ describe("public checkout intent route", () => {
     expect(metadata.flowContext).toBe("qr_phone")
   })
 
+  it.each([
+    { photoContext: "external_web", source: "public_booking" },
+    { photoContext: "kiosk_terminal", source: undefined },
+    { photoContext: "qr_phone", source: undefined },
+  ])("marks a course page card booking for email only on the web ($photoContext)", async ({ photoContext, source }) => {
+    const { POST } = await import("@/app/api/courses/checkout/intent/route")
+    const response = await POST(new Request("http://localhost/api/courses/checkout/intent", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photoContext, bookingEmailSource: "forged", phone: "+525512345678" }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mockCreatePaymentIntent.mock.calls[0][0].metadata.bookingEmailSource).toBe(source)
+  })
+
   it("keeps kiosk payment metadata unmarked even through the public wrapper", async () => {
     const { POST } = await import("@/app/api/public/checkout/intent/route")
     const response = await POST(new Request("http://localhost/api/public/checkout/intent", {

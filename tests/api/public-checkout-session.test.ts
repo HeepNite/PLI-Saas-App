@@ -38,6 +38,10 @@ vi.mock("@/lib/campaigns/heritage-pin-entitlement", () => ({
   findHeritagePinEntitlementForIdentity: (...args: unknown[]) => mockFindHeritagePinEntitlement(...args),
 }))
 
+vi.mock("@clerk/nextjs/server", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@clerk/nextjs/server")>(), auth: async () => ({ userId: "user_123" }),
+}))
+
 vi.mock("stripe", () => ({
   default: class Stripe {
     checkout = { sessions: { create: (...args: unknown[]) => mockCreateCheckoutSession(...args) } }
@@ -133,6 +137,17 @@ describe("public checkout session route", () => {
     const metadata = mockCreateCheckoutSession.mock.calls[0][0].metadata
     expect(metadata).toMatchObject({ flowContext: checkIn.photoContext, paymentSurface: "hosted_checkout" })
     expect(metadata.bookingEmailSource).toBe(source)
+  })
+
+  it("marks a card booking started from the student profile for the confirmation email", async () => {
+    const { POST } = await import("@/app/api/profile/checkout/session/route")
+    const response = await POST(new Request("http://localhost/api/profile/checkout/session", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photoContext: "external_web", bookingEmailSource: "forged", phone: "+525512345678" }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mockCreateCheckoutSession.mock.calls[0][0].metadata.bookingEmailSource).toBe("public_booking")
   })
 
   it("does not grant a Heritage pin after the acquisition window closes", async () => {

@@ -670,7 +670,7 @@ export function useEnrollPaymentActions(input: UseEnrollPaymentActionsInput) {
         return
       }
       try {
-        const endpoint = bookingSource === "public_booking" ? "/api/public/checkout/intent" : undefined
+        const endpoint = bookingSource === "public_booking" ? "/api/public/checkout/intent" : "/api/courses/checkout/intent"
         const { result } = await requestWithAccountRetry({ isSignedIn, getToken }, (token) =>
           requestCheckoutIntentApi({ token, payload: buildCheckoutPayload({}), endpoint })
         )

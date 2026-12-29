@@ -130,6 +130,18 @@ describe("bounded dispatcher", () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recipientName: "Ana" }))
   })
 
+  it("sends one email with every class still booked in an assigned group", async () => {
+    const state = fakeDB([{ ...job(), dedupeKey: "assignment:group-1" } as Job])
+    const later = new Date("2026-11-15T12:00:00Z")
+    const findMany = vi.fn().mockResolvedValue([{ session: { startsAt: now } }, { session: { startsAt: later } }])
+    await dispatchBookingEmails({ ...state.db, attendance: { findMany } } as unknown as DispatchDB, now)
+    expect(findMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      where: { status: "scheduled", metadata: { path: ["assignmentId"], equals: "group-1" } },
+    }))
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ classDates: [now, later] }))
+    expect(state.jobs[0]).toMatchObject({ status: "SENT", attempts: 1 })
+  })
+
   it("claims at most two concurrently and only the winning owner sends and acknowledges", async () => {
     const state = fakeDB([job(), job("outbox-2"), job("outbox-3")])
     await Promise.all([dispatchBookingEmails(state.db, now), dispatchBookingEmails(state.db, now)])

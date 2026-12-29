@@ -13,6 +13,8 @@ import { POINTS_RULE_KEYS } from "@/lib/points/constants"
 import { resolveKioskCustomerClerkAuth } from "@/lib/security/kiosk-customer-auth"
 import { findConsecutiveLinkBetween } from "@/lib/course-links"
 import { hasAttendedCourseToday } from "@/lib/checkin/consecutive-class"
+import { scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
+import { snapshotProfileBookingEmail } from "@/lib/booking-email/profile-booking"
 import { asRecord, asText, normalizePhoneDigits } from "@/lib/shared"
 import { ATTENDANCE_POINT_STATUSES, ATTENDANCE_STATUS } from "@/lib/attendance-constants"
 import { FLOW_CONTEXT, PAYMENT_CHANNEL, PURCHASE_SOURCE, SETTLEMENT_STATUS, resolveKioskPurchaseSource } from "@/lib/payment-constants"
@@ -345,9 +347,14 @@ export async function POST(req: Request) {
             attendance: existingAttendance,
             consecutive: true,
             packagePurchase: null,
+            emailPending: false,
           }
         }
 
+        // Only the student profile sends this context; studio check-ins get no booking email.
+        const bookingEmailIntent = flowContext === "external_web" && "clerkId" in dbUser
+          ? snapshotProfileBookingEmail(dbUser, authResult.userId, session)
+          : undefined
         const attendance = await tx.attendance.create({
           data: {
             userId: dbUser.id,
@@ -360,6 +367,7 @@ export async function POST(req: Request) {
               consecutivePriceCents,
               qrDate: context.date,
               qrTime: context.time,
+              ...(bookingEmailIntent ? { bookingEmailIntent } : {}),
             },
           },
         })
@@ -396,8 +404,10 @@ export async function POST(req: Request) {
           attendance,
           consecutive: true,
           packagePurchase: null,
+          emailPending: Boolean(bookingEmailIntent),
         }
       })
+      if (result.emailPending) scheduleBookingEmailDispatch(prisma)
 
       return NextResponse.json({
         attendance: {

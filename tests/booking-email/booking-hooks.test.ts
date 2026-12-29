@@ -114,6 +114,15 @@ describe("durable booking email intents", () => {
     expect(log).not.toHaveBeenCalled()
   })
 
+  it("queues one email for a group of assigned classes under the group's own key", async () => {
+    const intent = { ...snapshot, kind: "public_paid_booking", assignmentId: "group-1" }
+    const { db } = fakeAttendance({ source: "package_assignment", bookingEmailIntent: intent })
+    await recoverPaidBookingEmail(db as never, { id: "a1", metadata: { source: "package_assignment", bookingEmailIntent: intent } })
+    expect(db.bookingEmailNotification.upsert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      where: { dedupeKey: "assignment:group-1" },
+    }))
+  })
+
   it("clears an invalid package snapshot without queuing mail, and direct paid repair ignores a package row", async () => {
     const initial = { ...metadata, bookingEmailLastAttemptAt: 123,
       bookingEmailIntent: { ...snapshot, recipient: "placeholder@placeholder.pli.local" } }

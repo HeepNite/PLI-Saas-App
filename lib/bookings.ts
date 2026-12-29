@@ -26,7 +26,7 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
   preferredStatus?: "scheduled" | "checked_in" | "checked_in_no_package"
   source?: string
   /** Only supplied by callers that proved the public booking and its owner. */
-  publicBookingEmail?: { recipient: string; recipientName?: string; upcomingOnly?: boolean }
+  publicBookingEmail?: { recipient: string; recipientName?: string }
 }) => {
   const fixedEvent = FIXED_SALSA_EVENTS.find(event => event.courseSlug === input.courseSlug)
   const date = input.date?.trim()
@@ -129,7 +129,11 @@ export const syncScheduledAttendanceFromPurchase = async (input: {
 
     if (!attendance) {
       const email = input.publicBookingEmail
-      const bookingEmailIntent = email && (!email.upcomingOnly || session.startsAt.getTime() > Date.now())
+      // No email for a class that already started, nor for the original date of a class the student moved.
+      const bookingEmailIntent = email && session.startsAt.getTime() > Date.now() && !(await tx.attendance.findFirst({
+        where: { userId: input.userId, metadata: { path: ["purchaseId"], equals: input.purchaseId } },
+        select: { id: true },
+      }))
         ? snapshotPaidBookingEmail(email.recipient, session, email.recipientName)
         : undefined
       attendance = await tx.attendance.create({

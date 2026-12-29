@@ -6,6 +6,7 @@ import { getBookingEmailConfig } from "./config"
 import { dispatchBookingEmails, type DispatchDB } from "./dispatcher"
 import { enqueueBookingConfirmation } from "./outbox"
 import { PUBLIC_PAID_BOOKING_EMAIL } from "./paid-booking"
+import { bookingEmailDedupeKey } from "./profile-booking"
 
 type PendingDB = Pick<PrismaClient, "attendance" | "bookingEmailNotification">
 type SweepDB = PendingDB & Pick<PrismaClient, "$queryRaw">
@@ -36,7 +37,7 @@ async function recoverBookingEmailIntent(db: PendingDB, row: AttendanceIntent, a
   if (intent?.kind !== PUBLIC_PAID_BOOKING_EMAIL && (!allowPackage || metadata.source !== "public_booking_package")) return false
 
   const result = await enqueueBookingConfirmation(db, {
-    dedupeKey: `attendance:${row.id}`,
+    dedupeKey: bookingEmailDedupeKey(row.id, intent?.assignmentId),
     recipient: intent?.recipient as string,
     ...(typeof intent?.recipientName === "string" ? { recipientName: intent.recipientName } : {}),
     courseTitle: intent?.courseTitle as string,

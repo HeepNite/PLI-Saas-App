@@ -13,7 +13,7 @@ type RequestOptions = {
 }
 
 type CheckoutIntentRequestOptions = RequestOptions & {
-  endpoint?: "/api/checkout/intent" | "/api/public/checkout/intent"
+  endpoint?: "/api/checkout/intent" | "/api/courses/checkout/intent" | "/api/public/checkout/intent"
 }
 
 const resolveFetch = (fetchImpl?: FetchImpl) => fetchImpl ?? fetch

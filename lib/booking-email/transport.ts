@@ -13,6 +13,8 @@ export type BookingEmailMessage = {
   courseTitle: string
   startsAt: Date
   durationMinutes?: number
+  /** Every class booked together; without it the email covers only `startsAt`. */
+  classDates?: Date[]
 }
 
 const CONTROL = /[\x00-\x1f\x7f]/

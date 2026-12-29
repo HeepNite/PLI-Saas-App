@@ -49,6 +49,22 @@ describe("booking confirmation template", () => {
     },
   )
 
+  it("lists every class of a group in one email, in date order", () => {
+    const later = buildSessionStartsAt("2027-01-11", "17:00")!
+    const email = renderBookingConfirmation({ ...message, classDates: [later, startsAt] })
+    expect(email.subject).toBe("Class bookings confirmed: Salsa Night Beginner (2 classes)")
+    for (const body of [email.text, email.html]) {
+      expect(body).toContain("Your classes are booked")
+      expect(body).not.toContain("Your class is booked")
+      expect(body.indexOf("Monday, January 4, 2027")).toBeGreaterThan(-1)
+      expect(body.indexOf("Monday, January 11, 2027")).toBeGreaterThan(body.indexOf("Monday, January 4, 2027"))
+    }
+  })
+
+  it("keeps the single class email for a group of one", () => {
+    expect(renderBookingConfirmation({ ...message, classDates: [startsAt] })).toEqual(renderBookingConfirmation(message))
+  })
+
   it("escapes the name and the class title in HTML", () => {
     const { html } = renderBookingConfirmation({ ...message, recipientName: "O'Neil", courseTitle: "<img src=x>" })
     expect(html).toContain("Hi O&#39;Neil,")
