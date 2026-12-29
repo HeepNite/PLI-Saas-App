@@ -192,6 +192,37 @@ describe("syncScheduledAttendanceFromPurchase", () => {
     expect(mockAttendanceUpdate).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { when: "an upcoming class", now: "2026-05-08T12:00:00.000Z", moved: null, emails: true },
+    { when: "a class that already started", now: "2026-05-09T00:20:00.000Z", moved: null, emails: false },
+    { when: "a purchase whose class was moved to another date", now: "2026-05-08T12:00:00.000Z", moved: { id: "att_moved" }, emails: false },
+  ])("records a confirmation email only when it is still right: $when", async ({ now, moved, emails }) => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date(now))
+    vi.stubEnv("BOOKING_EMAIL_ENABLED", "true")
+    try {
+      mockAttendanceFindFirst.mockResolvedValueOnce(null).mockResolvedValue(moved)
+      mockAttendanceFindUnique.mockResolvedValue(null)
+      mockClassSessionUpsert.mockResolvedValue({
+        id: "session_1", title: "Salsa", startsAt: new Date("2026-05-09T00:10:00.000Z"), durationMinutes: 60,
+      })
+      mockAttendanceCreate.mockResolvedValue({ id: "att_new" })
+
+      const { syncScheduledAttendanceFromPurchase } = await import("@/lib/bookings")
+      await syncScheduledAttendanceFromPurchase({
+        userId: "user_1", purchaseId: "purchase_1", courseSlug: "salsa-night-beginner",
+        date: "2026-05-08", time: "20:10", publicBookingEmail: { recipient: "ana@example.com" },
+      })
+
+      const { metadata } = mockAttendanceCreate.mock.calls[0][0].data
+      expect(metadata.purchaseId).toBe("purchase_1")
+      expect(Boolean(metadata.bookingEmailIntent)).toBe(emails)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it("keeps the ordinary course schedule, title, and defaults", async () => {
     mockAttendanceFindFirst.mockResolvedValue(null)
     mockClassSessionUpsert.mockResolvedValue({ id: "session_1" })

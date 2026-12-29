@@ -887,7 +887,7 @@ describe("useEnrollPaymentActions", () => {
       expect(JSON.parse(request.body as string)).toMatchObject({ amount: 4999, bookingSource: "public_booking" })
     })
 
-    it("requests the default checkout intent and opens the stripe modal with the client secret on success", async () => {
+    it("requests the course page checkout intent and opens the stripe modal with the client secret on success", async () => {
       const fetchMock = vi.fn(async () => jsonResponse({ clientSecret: "secret_abc" }))
       vi.stubGlobal("fetch", fetchMock)
       const setStripeClientSecret = vi.fn()
@@ -898,7 +898,7 @@ describe("useEnrollPaymentActions", () => {
 
       await getResult().handleSubmit()
 
-      expect(fetchMock).toHaveBeenCalledWith("/api/checkout/intent", expect.anything())
+      expect(fetchMock).toHaveBeenCalledWith("/api/courses/checkout/intent", expect.anything())
       expect(setStripeClientSecret).toHaveBeenCalledWith("secret_abc")
       expect(setShowStripeModal).toHaveBeenCalledWith(true)
     })

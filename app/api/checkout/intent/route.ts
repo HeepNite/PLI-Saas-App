@@ -364,7 +364,8 @@ export async function POST(req: Request) {
       validation,
     }),
     ...promotionPricing.promotionMetadata,
-    ...(trustedChannel === "public_booking" && photoContext !== FLOW_CONTEXT.KIOSK_TERMINAL
+    ...((trustedChannel === "public_booking" && photoContext !== FLOW_CONTEXT.KIOSK_TERMINAL) ||
+      (trustedChannel === "course_page" && photoContext === "external_web")
       ? { bookingEmailSource: "public_booking" }
       : {}),
   }
