@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { NextResponse } from "next/server"
 import { auth, clerkClient } from "@clerk/nextjs/server"
 import { Prisma } from "@prisma/client"
@@ -18,6 +19,8 @@ import { holdPackageCreditForAttendanceTx } from "@/lib/packages"
 import { buildRateLimitKey, consumeRateLimit, getClientIp } from "@/lib/security/rate-limit"
 import { awardPointsFromRule } from "@/lib/points/service"
 import { POINTS_RULE_KEYS } from "@/lib/points/constants"
+import { scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
+import { snapshotProfileBookingEmail } from "@/lib/booking-email/profile-booking"
 import { asText } from "@/lib/shared"
 
 export const runtime = "nodejs"
@@ -145,7 +148,9 @@ export async function POST(req: Request) {
     }
 
     const course = getCourseBySlug(courseSlug)
+    const assignmentId = randomUUID()
     const scheduled = await prisma.$transaction(async (tx) => {
+      let emailPending = false
       const createdAttendances: Array<{ id: string; startsAt: string; sessionId: string }> = []
       let pointsAwarded = 0
 
@@ -186,6 +191,12 @@ export async function POST(req: Request) {
           throw new Error(`CLASS_FULL:${slot.date}:${slot.time}`)
         }
 
+        // One email covers the whole group, so only the first class carries the intent.
+        const bookingEmailIntent = createdAttendances.length
+          ? undefined
+          : snapshotProfileBookingEmail(dbUser, authResult.userId, session, assignmentId)
+        if (bookingEmailIntent) emailPending = true
+
         let attendance
         try {
           attendance = await tx.attendance.create({
@@ -197,6 +208,8 @@ export async function POST(req: Request) {
               metadata: {
                 source: "package_assignment",
                 packagePurchaseId,
+                assignmentId,
+                ...(bookingEmailIntent ? { bookingEmailIntent } : {}),
               },
             },
           })
@@ -249,8 +262,9 @@ export async function POST(req: Request) {
         },
       })
 
-      return { createdAttendances, updatedPackage, pointsAwarded }
+      return { createdAttendances, updatedPackage, pointsAwarded, emailPending }
     })
+    if (scheduled.emailPending) scheduleBookingEmailDispatch(prisma)
 
     return NextResponse.json({
       created: scheduled.createdAttendances,

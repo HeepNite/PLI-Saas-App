@@ -8,6 +8,8 @@ import { ensureAttendancePackagePurchase } from "@/lib/purchase-attendance"
 import { buildRateLimitKey, consumeRateLimit, getClientIp } from "@/lib/security/rate-limit"
 import { DEFAULT_CLASS_CAPACITY } from "@/lib/bookings"
 import { PURCHASE_SOURCE } from "@/lib/payment-constants"
+import { scheduleBookingEmailDispatch } from "@/lib/booking-email/booking-hooks"
+import { snapshotProfileBookingEmail } from "@/lib/booking-email/profile-booking"
 import { asText } from "@/lib/shared"
 
 export const runtime = "nodejs"
@@ -129,6 +131,9 @@ export async function POST(req: Request) {
         where: { userId_sessionId: { userId: dbUser.id, sessionId: session.id } },
       })
 
+      const bookingEmailIntent = existingAttendance
+        ? undefined
+        : snapshotProfileBookingEmail(dbUser, authResult.userId, session)
       const checkedInAt = new Date()
       const attendance = existingAttendance
         ? await tx.attendance.update({
@@ -145,6 +150,7 @@ export async function POST(req: Request) {
                 source: "profile_booking",
                 date,
                 time,
+                ...(bookingEmailIntent ? { bookingEmailIntent } : {}),
               },
             },
           })
@@ -181,8 +187,10 @@ export async function POST(req: Request) {
         packagePurchaseId: resolvedPackage.id,
         remainingCredits: resolvedPackage.remainingCredits,
         isUnlimited: resolvedPackage.isUnlimited,
+        emailPending: Boolean(bookingEmailIntent),
       }
     })
+    if (result.emailPending) scheduleBookingEmailDispatch(prisma)
 
     return NextResponse.json({
       ok: true,

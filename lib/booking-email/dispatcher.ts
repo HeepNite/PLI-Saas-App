@@ -3,9 +3,10 @@ import "server-only"
 import { randomUUID } from "node:crypto"
 import type { Prisma } from "@prisma/client"
 import { BookingEmailError, getBookingEmailConfig } from "./config"
+import { readAssignedClassDates } from "./profile-booking"
 import { sendBookingConfirmation } from "./transport"
 
-export type DispatchDB = Pick<Prisma.TransactionClient, "bookingEmailNotification">
+export type DispatchDB = Pick<Prisma.TransactionClient, "bookingEmailNotification" | "attendance">
 const MAX_ATTEMPTS = 5
 const BATCH_SIZE = 2
 const LEASE_MS = 120_000
@@ -43,10 +44,11 @@ export async function dispatchBookingEmails(db: DispatchDB, now = new Date()): P
     claimed++
     const owner = { id: candidate.id, status: "PROCESSING", leaseToken: token }
     try {
+      const classDates = await readAssignedClassDates(db, candidate.dedupeKey)
       await sendBookingConfirmation({ id: candidate.id, recipient: candidate.recipient,
         ...(candidate.recipientName ? { recipientName: candidate.recipientName } : {}),
         courseTitle: candidate.courseTitle, startsAt: candidate.startsAt,
-        durationMinutes: candidate.durationMinutes ?? undefined })
+        durationMinutes: candidate.durationMinutes ?? undefined, ...(classDates ? { classDates } : {}) })
       await db.bookingEmailNotification.updateMany({
         where: owner,
         data: { status: "SENT", sentAt: new Date(), leaseToken: null, leaseUntil: null, lastErrorCode: null },

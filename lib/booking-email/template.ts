@@ -35,19 +35,22 @@ const detailRow = (label: string, value: string, note = ""): string => `
 
 /** Server-owned links only: no payment claim, caller-owned URL, or caller-owned header. */
 export function renderBookingConfirmation(message: BookingEmailMessage): { subject: string; text: string; html: string } {
-  const { courseTitle, startsAt, durationMinutes } = message
+  const { courseTitle, durationMinutes } = message
+  const dates = [...(message.classDates?.length ? message.classDates : [message.startsAt])]
+    .sort((a, b) => a.getTime() - b.getTime())
+  const several = dates.length > 1
+  const title = several ? "Your classes are booked" : "Your class is booked"
   const greeting = `Hi ${toFirstName(message.recipientName) ?? "there"},`
-  const day = formatDay.format(startsAt)
-  const time = `${formatTime.format(startsAt)} (New York time)`
-  const duration = durationMinutes === undefined ? "" : `${durationMinutes} minutes`
+  const slots = dates.map((date) => ({ day: formatDay.format(date), time: `${formatTime.format(date)} (New York time)` }))
+  const duration = durationMinutes === undefined ? "" : `${durationMinutes} minutes${several ? " each" : ""}`
 
   const text = [
     greeting,
     "",
-    "Your class is booked. We look forward to dancing with you.",
+    `${title}. We look forward to dancing with you.`,
     "",
     `Class: ${courseTitle}`,
-    `Date and time: ${day} at ${time}`,
+    ...slots.map(({ day, time }) => `Date and time: ${day} at ${time}`),
     ...(duration ? [`Duration: ${duration}`] : []),
     `Where: ${STUDIO.name}, ${STUDIO.street}, ${STUDIO.city}`,
     `Directions: ${STUDIO.mapUrl}`,
@@ -59,7 +62,7 @@ export function renderBookingConfirmation(message: BookingEmailMessage): { subje
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Your class is booked</title>
+<title>${title}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f3f1ef">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f3f1ef">
@@ -69,10 +72,10 @@ export function renderBookingConfirmation(message: BookingEmailMessage): { subje
 <img src="${STUDIO.logoUrl}" width="180" alt="${STUDIO.name}" style="display:block;width:180px;height:auto;border:0;color:#ffffff">
 </td></tr>
 <tr><td style="padding:32px 28px 8px;${FONT}">
-<h1 style="margin:0 0 16px;font-size:26px;line-height:32px;color:#1a1616">Your class is booked</h1>
+<h1 style="margin:0 0 16px;font-size:26px;line-height:32px;color:#1a1616">${title}</h1>
 <p style="margin:0 0 8px;font-size:16px;line-height:24px;color:#3b3533">${escapeHtml(greeting)}</p>
 <p style="margin:0 0 24px;font-size:16px;line-height:24px;color:#3b3533">We look forward to dancing with you. Here are your class details.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${detailRow("Class", courseTitle, duration)}${detailRow("Date and time", day, time)}${detailRow("Where", STUDIO.name, `${STUDIO.street}, ${STUDIO.city}`)}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${detailRow("Class", courseTitle, duration)}${slots.map(({ day, time }) => detailRow("Date and time", day, time)).join("")}${detailRow("Where", STUDIO.name, `${STUDIO.street}, ${STUDIO.city}`)}
 </table>
 </td></tr>
 <tr><td style="padding:12px 28px 36px">
@@ -86,5 +89,8 @@ export function renderBookingConfirmation(message: BookingEmailMessage): { subje
 </table>
 </body>
 </html>`
-  return { subject: `Class booking confirmed: ${courseTitle}`, text, html }
+  const subject = several
+    ? `Class bookings confirmed: ${courseTitle} (${dates.length} classes)`
+    : `Class booking confirmed: ${courseTitle}`
+  return { subject, text, html }
 }

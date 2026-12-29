@@ -100,6 +100,11 @@ vi.mock("@/lib/checkin/consecutive-class", () => ({
   hasAttendedCourseToday: (...args: unknown[]) => mockAttendanceFindFirst(...args),
 }))
 
+const mockScheduleEmail = vi.fn()
+vi.mock("@/lib/booking-email/booking-hooks", () => ({
+  scheduleBookingEmailDispatch: (...args: unknown[]) => mockScheduleEmail(...args),
+}))
+
 describe("package consecutive add-on", () => {
   beforeEach(() => {
     vi.resetModules()
@@ -182,6 +187,37 @@ describe("package consecutive add-on", () => {
     mockPrisma.purchase.findFirst.mockResolvedValue(null)
     mockPrisma.purchase.create.mockResolvedValue({ id: "purchase_1" })
     mockPrisma.$transaction.mockImplementation(async (callback: (tx: typeof mockPrisma) => Promise<unknown>) => callback(mockPrisma))
+  })
+
+  it.each([
+    { flowContext: "external_web", emails: 1 },
+    { flowContext: "qr_phone", emails: 0 },
+  ])("emails a second class added from the profile, not from the studio ($flowContext)", async ({ flowContext, emails }) => {
+    vi.stubEnv("BOOKING_EMAIL_ENABLED", "true")
+    mockScheduleEmail.mockReset()
+    mockUpsertUserByIdentifiers.mockResolvedValue({
+      id: "db_user_1", clerkId: "user_123", email: "student@example.com", name: "Jane Student",
+    })
+    mockCourseLinkFindUnique.mockResolvedValue({ id: "link_1", packageHolderConsecutiveCents: 500, active: true })
+    mockAttendanceFindFirst.mockResolvedValue({ id: "att_1" })
+    mockPrisma.classSession.upsert.mockResolvedValue({
+      id: "session_1", title: "Bachata Basics", startsAt: new Date("2026-04-01T00:00:00.000Z"), durationMinutes: 60,
+    })
+
+    const { POST } = await import("@/app/api/checkin/qr/package/route")
+    const res = await POST(new Request("http://localhost", {
+      method: "POST",
+      body: JSON.stringify({
+        courseSlug: "bachata", date: "2026-03-31", time: "20:00", flowContext, consecutiveAddOn: true,
+        consecutiveCashPayment: true, linkedFromCourseSlug: "salsa", consecutivePriceCents: 500,
+      }),
+    }))
+    vi.unstubAllEnvs()
+
+    expect(res.status).toBe(200)
+    const { metadata } = mockPrisma.attendance.create.mock.calls[0][0].data
+    expect(metadata.bookingEmailIntent?.recipient).toBe(emails ? "student@example.com" : undefined)
+    expect(mockScheduleEmail).toHaveBeenCalledTimes(emails)
   })
 
   it("creates separate charge for cash flow (NOT package credit deduction)", async () => {
